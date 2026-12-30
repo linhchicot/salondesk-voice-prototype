@@ -57,6 +57,115 @@
   // chính tả lấy từ danh sách khép kín chứ không lấy từ âm thanh (loại A/C).
   function nameSound(name) { return fold(name).replace(/y/g, "i"); }
 
+  // ---- Khóa âm tên GIỮ DẤU THANH + nhập âm miền Tây/Nam (Boss 30/12: giọng miền Tây,
+  // Sóc Trăng) ---- fold() bỏ hết dấu nên Tính/Tình/Tịnh trùng nhau hết. Khóa ở đây chỉ
+  // bỏ dấu MŨ/MÓC của nguyên âm (ă/â/ê/ô/ơ/ư -> a/e/o/u) nhưng GIỮ dấu thanh, để ứng
+  // viên gần âm bắt buộc CÙNG thanh điệu (Tính ~ Tuấn cùng sắc; Tình khác thanh -> loại).
+  const TONE_MARKS = ["̀", "́", "̃", "̉", "̣"]; // huyền, sắc, ngã, hỏi, nặng
+  function nameUnits(s) {
+    const nfd = (s || "").toLowerCase().replace(/đ/g, "d").normalize("NFD")
+      .replace(/[̛̂̆]/g, ""); // bỏ circumflex/breve/horn, giữ dấu thanh
+    const units = [];
+    for (const ch of nfd) {
+      if (/[a-z]/.test(ch)) units.push({ b: ch, tone: "" });
+      else if (TONE_MARKS.includes(ch) && units.length) units[units.length - 1].tone = ch;
+    }
+    return units;
+  }
+  const spellKey = (s) => nameUnits(s).map((u) => u.b + u.tone).join("");
+  const toneSig = (s) => { const u = nameUnits(s).find((x) => x.tone); return u ? u.tone : ""; };
+  // Nhập âm miền Tây/Nam áp lên khóa âm: đầu gi-/r- -> d; cuối -ng/-nh -> -n; -ch/-c -> -t.
+  // Hỏi~ngã: hai thanh này miền Tây nhập làm một — xử lý ở tầng ứng viên bằng cách cho
+  // phép ngã<->hỏi khi sinh chip (xem nameAlternatives), KHÔNG gập cứng vì sẽ sinh nhiễu.
+  function southUnits(s) {
+    const us = nameUnits(s).map((u) => ({ b: u.b === "y" ? "i" : u.b, tone: u.tone }));
+    if (us.length > 2 && us[0].b === "g" && us[1].b === "i") { us[0].b = "d"; us.splice(1, 1); }
+    else if (us.length && us[0].b === "r") us[0].b = "d";
+    const L = us.length;
+    if (L >= 2) {
+      const a = us[L - 2].b, b = us[L - 1].b;
+      if (a === "n" && (b === "g" || b === "h")) us.pop();
+      else if (a === "c" && b === "h") { us[L - 2].b = "t"; us.pop(); }
+      else if (b === "c") us[L - 1].b = "t";
+    }
+    return us;
+  }
+  const southKey = (s) => southUnits(s).map((u) => u.b + u.tone).join("");
+
+  // Danh sách TÊN NGƯỜI VIỆT PHỔ BIẾN cho ô tên khách (Boss 30/12): người đặt lịch salon
+  // CHỦ YẾU LÀ NỮ nên phủ kỹ tên nữ + biến thể đồng âm của chúng trước, tên nam đủ dùng.
+  // Chỉ dùng để SINH CHIP ứng viên gần âm — máy không bao giờ tự thay tên khách bằng tên
+  // trong danh sách này (người dùng chạm chọn mới tính).
+  const VN_NAMES = [
+    // ---- Tên NỮ (phủ kỹ) ----
+    "Vy", "Vi", "My", "Mi", "Ly", "Li", "Hân", "Trâm", "Ngọc", "Linh", "Thảo", "Tiên",
+    "Nhi", "Quỳnh", "Phương", "Trang", "Duyên", "Hà", "Hoa", "Hồng", "Hường", "Huệ",
+    "Hạnh", "Huyền", "Yến", "Yên", "Ý", "Ánh", "An", "Anh", "Bích", "Chi", "Châu",
+    "Cúc", "Đào", "Diệp", "Diệu", "Dung", "Diễm", "Giang", "Hằng", "Hiền", "Hoài",
+    "Khanh", "Khánh", "Kim", "Kiều", "Lam", "Lan", "Liên", "Liễu", "Loan", "Mai",
+    "Mẫn", "Mơ", "Mỹ", "Nga", "Ngân", "Nghi", "Nguyệt", "Nhã", "Nhàn", "Nhiên",
+    "Như", "Nhung", "Ninh", "Oanh", "Phượng", "Quyên", "Sen", "Sương", "Tâm",
+    "Thanh", "Thi", "Thu", "Thủy", "Thúy", "Thùy", "Thư", "Thương", "Tịnh", "Trà",
+    "Trinh", "Trúc", "Tú", "Tuyết", "Uyên", "Uyển", "Vân", "Xuân", "Xuyến", "Băng",
+    "Cát", "Điệp", "Đoan", "Gấm", "Hảo", "Khuê", "Lài", "Lệ", "Mến", "Nhu", "Nương",
+    "Phấn", "Phụng", "Soan", "Son", "Trân", "Tình", "Tĩnh", "Na", "Ni", "Ny",
+    // ---- Tên NAM + trung tính (đủ dùng) ----
+    "Tuấn", "Tính", "Tín", "Trình", "Tùng", "Toàn", "Tuân", "Toán", "Sang", "Sơn",
+    "Hùng", "Dũng", "Đức", "Đạt", "Đăng", "Duy", "Dương", "Đại", "Hải", "Hào",
+    "Hậu", "Hiếu", "Hoàng", "Huy", "Hừng", "Khoa", "Khải", "Khang", "Khôi", "Kiên",
+    "Kiệt", "Lâm", "Long", "Lộc", "Lợi", "Luân", "Mạnh", "Minh", "Nam", "Nghĩa",
+    "Nhân", "Nhật", "Nhựt", "Phát", "Phong", "Phú", "Phúc", "Phước", "Quân",
+    "Quang", "Quốc", "Quý", "Sĩ", "Tài", "Tân", "Thái", "Thắng", "Thành", "Thiện",
+    "Thịnh", "Thông", "Thuận", "Tiến", "Trí", "Triết", "Trọng", "Trung", "Trường",
+    "Văn", "Việt", "Vinh", "Vũ", "Vướng", "Ân", "Bảo", "Bình", "Chung", "Công",
+    "Cường", "Danh", "Đông", "Gia", "Hòa", "Hoàn", "Hữu", "Kỳ", "Lân", "Lưu",
+    "Lý", "Ngọc", "Nguyên", "Phi", "Thạch", "Thiên", "Triệu", "Giàu", "Rạng"
+  ];
+  // Tên đệm + tên phổ biến (combo 2 âm tiết) — dùng nhận diện exact, không sinh chip.
+  const VN_NAME_COMBOS = [
+    "Lan Anh", "Ngọc Anh", "Phương Anh", "Tuấn Anh", "Minh Anh", "Hoàng Anh", "Đức Anh",
+    "Thanh Tùng", "Thanh Tuấn", "Thanh Tâm", "Thanh Thảo", "Thanh Huyền", "Thanh Nga", "Thanh Mai",
+    "Ngọc Trâm", "Bích Trâm", "Minh Tuấn", "Anh Tuấn", "Văn Tuấn",
+    "Gia Huy", "Đức Huy", "Quang Huy", "Hoàng Huy", "Nhật Huy",
+    "Gia Bảo", "Bảo Ngọc", "Ngọc Linh", "Phương Linh", "Khánh Linh",
+    "Thảo Nguyên", "Thảo Vy", "Tường Vy", "Khánh Vy", "Mỹ Linh", "Mỹ Tâm",
+    "Hồng Nhung", "Hồng Ngọc", "Kim Ngân", "Thu Ngân", "Minh Ngọc",
+    "Bảo Châu", "Minh Châu", "Ngọc Châu", "Tuấn Kiệt", "Anh Thư", "Minh Thư",
+    "Bảo Trân", "Ngọc Trân", "Gia Hân", "Ngọc Hân", "Bảo Hân",
+    "Minh Khang", "An Khang", "Đăng Khôi", "Anh Khôi", "Minh Khôi",
+    "Thiên Ân", "Gia Ân", "Minh Triết", "Anh Dũng", "Tiến Dũng", "Ngọc Mai", "Hoàng Mai"
+  ];
+  const VN_COMBO_KEYS = new Set(VN_NAME_COMBOS.map((n) => n.split(" ").map(spellKey).join(" ")));
+
+  // Ứng viên gần âm cho MỘT token tên đã nghe: cùng chữ đầu, cùng thanh điệu (riêng cặp
+  // hỏi/ngã miền Tây được nới: thanh hỏi cho phép ứng viên thanh ngã và ngược lại), khóa
+  // âm miền Tây lệch tối đa 0 (tên <= 2 chữ cái) / 2 (3 chữ cái) / 1 (dài hơn). Trả tối
+  // đa 3 ứng viên, KHÔNG gồm chính chữ đã nghe. Đây là nguồn sinh chip [Tính | Tuấn].
+  function nameAlternatives(heard) {
+    const hSpell = spellKey(heard), hSouth = southKey(heard), hTone = toneSig(heard);
+    const hUnits = southUnits(heard);
+    if (!hUnits.length) return [];
+    const maxDist = hUnits.length <= 2 ? 0 : hUnits.length === 3 ? 2 : 1;
+    const first = hUnits[0].b;
+    const lastL = hUnits[hUnits.length - 1].b;
+    const toneOk = (t) => t === hTone ||
+      (hTone === "̉" && t === "̃") || (hTone === "̃" && t === "̉"); // hỏi ~ ngã (miền Tây)
+    const scored = [];
+    for (let i = 0; i < VN_NAMES.length; i++) {
+      const nm = VN_NAMES[i];
+      if (spellKey(nm) === hSpell) continue;
+      if (!toneOk(toneSig(nm))) continue;
+      const su = southUnits(nm);
+      // Cùng chữ đầu + cùng chữ cái cuối (sau nhập âm): chặn ứng viên lệch hẳn sang họ âm
+      // khác (Tính -> Tú bị loại vì đuôi u != n; Tuấn giữ vì cùng đuôi n).
+      if (!su.length || su[0].b !== first || su[su.length - 1].b !== lastL) continue;
+      const d = levenshtein(southKey(nm), hSouth);
+      if (d <= maxDist) scored.push({ nm, d, i });
+    }
+    scored.sort((a, b) => a.d - b.d || a.i - b.i);
+    return scored.slice(0, 3).map((x) => x.nm);
+  }
+
   // ---- Số tiếng Việt (0..99, đủ cho giờ/phút) ----
   const DIGIT = { khong: 0, mot: 1, hai: 2, ba: 3, bon: 4, tu: 4, nam: 5, lam: 5, sau: 6, bay: 7, tam: 8, chin: 9 };
   function readNumber(tk, i) {
@@ -369,7 +478,7 @@
       dateISO: null, dateLabel: null, time: null,
       customerName: null, phone: null, money: null,
       missing: [], uncertain: [], corrections: [],
-      choices: {}, unknownTerms: [], loanwords: [], nameFromBook: false,
+      choices: {}, unknownTerms: [], loanwords: [], nameFromBook: false, nameKnown: false,
       extraPerson: null, askAvailability: false, bookedForOther: false
     };
     const correct = (field, from, to, rule) => {
@@ -504,13 +613,50 @@
       while (p.length > 1 && ["nha", "nhe", "ne", "ha", "hen", "lam", "roi", "nua", "a", "oi"].includes(fold(p[p.length - 1]))) p.pop();
       return p.join(" ");
     };
-    const nameMatch = (transcript || "").match(/(?:em|anh|chị|mình|tôi|tao|bạn)\s+(?:là|tên(?:\s+là)?)\s+([A-Za-zÀ-ỹ]+(?:\s+[A-Za-zÀ-ỹ]+){0,2})/i);
-    if (nameMatch && !NAME_BLOCK.has(fold(nameMatch[1].split(" ")[0]))) {
-      // Cụm gợi ý "y dài / i ngắn / y grec" KHÔNG thuộc về tên — cắt khỏi phần bắt được
-      // trước khi xử lý A2 ("em là Vi y dài" từng bị bắt thành tên "Vi Y Dài").
-      const parts = nameMatch[1].trim().split(/\s+/);
-      const hintAt = parts.findIndex((w, i) => ["y", "i"].includes(fold(w)) && ["dai", "ngan", "grec"].includes(fold(parts[i + 1] || "")));
-      out.customerName = capName(stripTail((hintAt >= 0 ? parts.slice(0, hintAt) : parts).join(" ")));
+    // TRÍCH TÊN THEO TOKEN CÓ BIÊN DỪNG (vá ca thật Boss 20:35 30/12: "Tao là tính chiều
+    // nay..." bị nuốt thành tên "Tính Chiều Nay"): quét token sau mẫu "<xưng hô> là/tên",
+    // gom tối đa 3 token và DỪNG NGAY ở biên cụm từ — token thuộc từ điển thời gian, dịch
+    // vụ (mọi token trong aliases của seed), động từ hành động, hư từ, xưng hô, số, từ đệm
+    // ồn (ừm/ờ...) đều là biên. Riêng "mai" là biên CHỈ khi token sau nó không phải từ
+    // thời gian ("Thanh Mai chiều..." giữ được tên 2 chữ; "Vy mai em..." dừng đúng ở Vy).
+    // Token đầu tiên dùng danh sách chặn riêng (xưng hô/vai trò/số) nhưng vẫn cho qua các
+    // token dịch vụ — "Cát" là tên người dù trùng âm "cắt".
+    let nameTokCount = 0;
+    const SVC_TOKENS = new Set();
+    for (const s of seed.services) {
+      for (const a of s.aliases) for (const w of tokens(fold(a))) SVC_TOKENS.add(w);
+      for (const w of tokens(fold(s.name))) SVC_TOKENS.add(w);
+    }
+    const NAME_PRONOUN = new Set(["em", "anh", "chi", "minh", "toi", "tao", "ban"]);
+    const NAME_HARD0 = new Set(["chi", "em", "be", "co", "chu", "bac", "di", "mo", "nguoi", "khach", "tho", "la", "ten",
+      "muon", "lam", "dat", "cua", "cho", "voi", "cung", "va", "thi", "se", "da", "o", "tai", "luc", "khi", "nay", "kia", "hom", "ngay", "so",
+      "um", "uh", "hum", "u", ...Object.keys(DIGIT), "muoi"]);
+    const NAME_STOP = new Set(["sang", "trua", "chieu", "toi", "dem", "hom", "ngay", "tuan", "gio", "ruoi", "kem", "phut", "thang", "thu", "nhat", "luc",
+      "lam", "dat", "muon", "qua", "di", "vao", "ghe",
+      "cho", "voi", "cung", "va", "thi", "se", "da", "dang", "roi", "nua", "nha", "nhe", "ne", "oi", "cua", "la", "ten", "o", "tai", "khi", "ma", "nho", "so",
+      "em", "be", "co", "chu", "bac", "tao", "minh", "toi", "ban", "nguoi", "khach", "tho",
+      "um", "uh", "hum", "u", "nay", "mot", ...Object.keys(DIGIT), "muoi"]);
+    const TIMEY_NEXT = new Set(["sang", "trua", "chieu", "toi", "dem", "hom", "ngay", "gio", "tuan"]);
+    const isHintStart = (k) => (tk[k] === "y" || tk[k] === "i") && ["dai", "ngan", "grec"].includes(tk[k + 1] || "");
+    for (let i = 0; i + 1 < tk.length && !out.customerName; i++) {
+      if (!NAME_PRONOUN.has(tk[i])) continue;
+      let j = i + 1;
+      if (tk[j] === "ten") { j++; if (tk[j] === "la") j++; }
+      else if (tk[j] === "la") j++;
+      else continue;
+      const idxs = [];
+      for (let k = j; k < tk.length && idxs.length < 3; k++) {
+        const t = tk[k];
+        if (isHintStart(k)) break; // cụm "y dài / i ngắn" là gợi ý chính tả, không phải tên
+        if (!idxs.length) { if (NAME_HARD0.has(t)) break; }
+        else if (t === "mai") { if (!TIMEY_NEXT.has(tk[k + 1] || "")) break; }
+        else if (NAME_STOP.has(t) || SVC_TOKENS.has(t)) break;
+        idxs.push(k);
+      }
+      if (idxs.length) {
+        out.customerName = capName(stripTail(idxs.map((k) => heardAt(k)).join(" ")));
+        nameTokCount = idxs.length;
+      }
     }
     // Đặt hộ người thứ ba (mẫu câu salon): "làm móng cho bé Na", "đặt cho chị Lan" —
     // người ĐƯỢC làm là khách của đơn. Quét theo token cho chắc: sau "cho" phải có xưng hô,
@@ -526,6 +672,7 @@
         while (j < tk.length && candIdx.length < 2 && !NAME_BLOCK.has(tk[j]) && tk[j] !== "lam") { candIdx.push(j); j++; }
         if (!candIdx.length || tk[j] === "lam") continue;
         out.customerName = capName(candIdx.map((k) => heardAt(k)).join(" "));
+        nameTokCount = candIdx.length;
         out.bookedForOther = true;
       }
     }
@@ -558,23 +705,36 @@
         out.nameFromBook = true;
       }
     }
-    // A2 + A1: biến thể đồng âm i/y ở âm tiết cuối của tên.
+    // A2 + A1 (VÁ 30/12): chip biến thể/chọn tên CHỈ áp cho tên ĐƠN đúng 1 token có cặp
+    // biến thể thật trong bảng tên. Bản cũ áp máy móc lên âm tiết cuối của bất kỳ cụm nào
+    // bị trích sai -> sinh cặp vô nghĩa "Tính Chiều Nay | Tính Chiều Nai" (áp i/y lên từ
+    // chỉ thời gian "nay"). Tên nhiều token: chỉ nhận diện exact theo bảng combo, không
+    // sinh chip. Gợi ý "y dài / i ngắn" (A2) vẫn thắng mọi chip.
     if (out.customerName && !out.nameFromBook) {
-      const parts = out.customerName.split(" ");
-      const last = parts[parts.length - 1];
-      const variant = /i$/i.test(last) ? last.slice(0, -1) + "y" : /y$/i.test(last) ? last.slice(0, -1) + "i" : null;
-      if (variant && variant.toLowerCase() !== last.toLowerCase()) {
-        const hintY = /\by\s+(dai|grec)\b/.test(folded), hintI = /\bi\s+ngan\b/.test(folded);
-        const wantY = /y$/i.test(last);
-        if ((hintY && !wantY) || (hintI && wantY)) {
-          const from = out.customerName;
-          parts[parts.length - 1] = variant;
-          out.customerName = parts.join(" ");
-          correct("customerName", from, out.customerName, "A2");
+      const hintY = /\by\s+(dai|grec)\b/.test(folded), hintI = /\bi\s+ngan\b/.test(folded);
+      if (nameTokCount === 1) {
+        const single = out.customerName;
+        const variant = /i$/i.test(single) ? single.slice(0, -1) + "y" : /y$/i.test(single) ? single.slice(0, -1) + "i" : null;
+        const wantY = /y$/i.test(single);
+        if ((hintY || hintI) && variant && variant.toLowerCase() !== single.toLowerCase()) {
+          if ((hintY && !wantY) || (hintI && wantY)) {
+            correct("customerName", single, variant, "A2");
+            out.customerName = variant;
+          }
+          // Gợi ý khớp sẵn cách viết máy nghe -> giữ nguyên, không chip, không sửa.
         } else if (!hintY && !hintI) {
-          out.choices.customerName = [out.customerName, [...parts.slice(0, -1), variant].join(" ")];
-          out.uncertain.push("customerName");
+          // Chip ứng viên gần âm theo khóa âm miền Tây (gồm cả biến thể i/y khi có thật
+          // trong bảng tên: Vi->Vy, Ly->Li) + tên phổ biến gần âm (Tính->Tuấn). Máy chỉ
+          // GỢI Ý, không tự thay: chữ đã nghe luôn đứng đầu chip.
+          const alts = nameAlternatives(single);
+          if (alts.length) {
+            out.choices.customerName = [single, ...alts];
+            out.uncertain.push("customerName");
+          }
         }
+      } else if (nameTokCount > 1) {
+        const comboKey = out.customerName.split(" ").map(spellKey).join(" ");
+        if (VN_COMBO_KEYS.has(comboKey)) out.nameKnown = true;
       }
     }
 
@@ -605,5 +765,5 @@
     return out;
   }
 
-  return { fold, parseBooking, _internals: { readNumber, parseDate, parseTime, parseMoney, levenshtein, nameSound } };
+  return { fold, parseBooking, _internals: { readNumber, parseDate, parseTime, parseMoney, levenshtein, nameSound, spellKey, southKey, toneSig, nameAlternatives, VN_NAMES } };
 });
