@@ -6,6 +6,20 @@ const $ = (id) => document.getElementById(id);
 const seed = window.SDSeed, Parser = window.SDParser;
 const MODEL_FILE = "vi.tzf", MODEL_MB = 35.1;
 const CACHE_NAME = "tinyasr-assets-v1";
+/* TUNING 30/12 — KẾT QUẢ ĐO (tests/bench-asr.mjs + tests/wer.py, chi tiết BAO-CAO.md mục 7):
+   Trên 4 file có đáp án tuyệt đối (115 từ), WER gộp: beam1 = 2.6% (tốt nhất), beam4 = 6.9%,
+   beam8 = 6.9%. Beam lớn KHÔNG giúp bản web này — nó còn đổi dạng số ("250.000 đồng" thay vì
+   chữ viết) và không sửa được các lỗi gần âm (sơn gheo, petention...). Giọng thật của Boss
+   (RMS 0.043, nhỏ tiếng) thì mọi beam đều nát khi có nhiễu — gốc lỗi nằm ở tầng thu âm/model,
+   không phải beam. Vì vậy DEFAULT_BEAM = 1 (greedy, nhanh nhất, RTF 0.25). ?beam=N vẫn ghi đè để đo.
+   - PREP: đệm im lặng 300ms làm WER TỆ đi (2.6% -> 5.2%: đệm làm lệch VAD, "9" thành "chín",
+     SĐT bị gộp token) nên padMs = 0. Chuẩn hoá RMS giữ lại: 0 ca hại trên 15+ lượt đo, transcript
+     y hệt trên file chuẩn, và là bảo hiểm cho ca micro điện thoại nhỏ tiếng (RMS 0.043 như giọng
+     Boss) mà bench file chuẩn không mô phỏng được. Thu âm đã đổi sang PCM thô WebAudio (bỏ
+     MediaRecorder/opus: opus tốn +0.8đ WER, riêng file giọng Boss 5.3% -> 10.5%). */
+const DEFAULT_BEAM = 1;
+const BEAM = (() => { const b = parseInt(new URLSearchParams(location.search).get("beam") || "", 10); return Number.isFinite(b) && b >= 0 ? b : DEFAULT_BEAM; })();
+const PREP = { padMs: 0, normalize: true, targetRms: 0.08, maxGain: 10 };
 
 /* ---------------- TinyASR engine (worker) ---------------- */
 const Engine = {
@@ -49,7 +63,7 @@ const Engine = {
     this.worker.onmessage = (ev) => this.onMsg(ev.data);
     await new Promise((resolve, reject) => {
       this._initResolve = resolve;
-      this.worker.postMessage({ type: "init", wasm, vad, para, mt: null, threads: 1, helper: "" },
+      this.worker.postMessage({ type: "init", wasm, vad, para, mt: null, threads: 1, helper: "", beam: BEAM },
         [wasm, vad].concat(para ? [para] : []));
       setTimeout(() => reject(new Error("Quá thời gian khởi động bộ nghe")), 30000);
     });
@@ -87,17 +101,66 @@ const Engine = {
 };
 
 /* ---------------- Âm thanh: về 16 kHz mono ---------------- */
-async function decodeTo16k(blob) {
-  const ab = await blob.arrayBuffer();
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const ctx = new AC();
-  const decoded = await ctx.decodeAudioData(ab);
+async function bufferTo16k(decoded) {
   const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
   const src = off.createBufferSource(); src.buffer = decoded;
   src.connect(off.destination); src.start();
   const rendered = await off.startRendering();
-  ctx.close();
   return rendered.getChannelData(0);
+}
+async function decodeTo16k(blob) {
+  const ab = await blob.arrayBuffer();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  try {
+    const decoded = await ctx.decodeAudioData(ab);
+    return await bufferTo16k(decoded);
+  } finally { ctx.close(); }
+}
+// PCM thô (Float32, sampleRate bất kỳ) -> 16 kHz mono, qua cùng bộ resample như decodeTo16k.
+async function pcmTo16k(pcm, sampleRate) {
+  if (sampleRate === 16000) return pcm;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  try {
+    const buf = ctx.createBuffer(1, pcm.length, sampleRate);
+    buf.copyToChannel(pcm, 0);
+    return await bufferTo16k(buf);
+  } finally { ctx.close(); }
+}
+
+/* Tiền xử lý PCM 16 kHz trước khi đưa vào bộ nghe (TUNING 30/12):
+   - khử DC (trừ trung bình) — micro điện thoại hay lệch DC, làm VAD/đặc trưng lệch theo.
+   - chuẩn hoá RMS về targetRms (giới hạn hệ số khuếch đại, chống clip ở 0,95) — giọng nói
+     xa/gần micro cho mức âm rất khác nhau; bản cũ đưa thẳng vào model.
+   - đệm im lặng padMs ở hai đầu — tránh cụt chữ đầu/cuối khi khách bấm nói rồi nói ngay. */
+function prepPcm(pcm, opts) {
+  const o = Object.assign({ padMs: 0, normalize: false, targetRms: 0.08, maxGain: 10 }, opts || {});
+  let x = pcm;
+  let mean = 0; for (let i = 0; i < x.length; i++) mean += x[i];
+  mean = x.length ? mean / x.length : 0;
+  let out = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) out[i] = x[i] - mean;
+  if (o.normalize) {
+    let sq = 0; for (let i = 0; i < out.length; i++) sq += out[i] * out[i];
+    const rms = Math.sqrt(sq / Math.max(1, out.length));
+    if (rms > 1e-5) {
+      let g = Math.min(o.targetRms / rms, o.maxGain);
+      if (g > 1.01 || g < 0.99) {
+        for (let i = 0; i < out.length; i++) {
+          let v = out[i] * g;
+          out[i] = v > 0.95 ? 0.95 : v < -0.95 ? -0.95 : v;
+        }
+      }
+    }
+  }
+  if (o.padMs > 0) {
+    const pad = Math.round(16000 * o.padMs / 1000);
+    const padded = new Float32Array(out.length + pad * 2);
+    padded.set(out, pad);
+    out = padded;
+  }
+  return out;
 }
 
 /* ---------------- Trạng thái đơn nháp ---------------- */
@@ -142,7 +205,49 @@ function refreshFlags(parsed) {
   $("inTime").classList.toggle("missing", !$("inTime").value);
   $("inName").classList.toggle("missing", !$("inName").value.trim());
 }
+let lastParsed = null;
+/* Lớp hiệu chỉnh (parser.js) sửa gì thì phải KHOE ra: danh sách diff "chữ gốc -> chữ sửa"
+   ngay dưới hộp transcript, để người xác nhận thấy máy đã động vào chỗ nào (nguyên tắc
+   cứng của Boss: máy chỉ điền nháp, người là chốt cuối). */
+function renderFixes(parsed) {
+  const box = $("fixBox"), ul = $("fixList");
+  ul.innerHTML = "";
+  box.hidden = !parsed.corrections.length;
+  for (const c of parsed.corrections) {
+    const li = document.createElement("li");
+    li.textContent = `“${c.from}” → “${c.to}”`;
+    ul.appendChild(li);
+  }
+}
+/* Tên đồng âm chính tả (Vi/Vy, My/Mi) KHÔNG đoán: hiện chip cho người dùng chạm chọn.
+   Chỉ khi roster/sổ khách có đúng một biến thể, hoặc khách đọc "y dài/i ngắn", parser
+   mới tự điền — các đường đó nằm trong parser.js (luật A1/A2/A3). */
+function renderChoices(parsed) {
+  const nw = $("nameChoiceWrap"), nb = $("nameChoices");
+  nb.innerHTML = "";
+  const nc = (parsed.choices && parsed.choices.customerName) || null;
+  nw.hidden = !nc;
+  if (nc) for (const v of nc) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip" + ($("inName").value === v ? " on" : ""); b.textContent = v;
+    b.onclick = () => { $("inName").value = v; renderChoices(parsed); refreshFlags(null); };
+    nb.appendChild(b);
+  }
+  const sw = $("staffChoiceWrap"), sb = $("staffChoices");
+  sb.innerHTML = "";
+  const sc = (parsed.choices && parsed.choices.staff) || null;
+  sw.hidden = !sc;
+  $("unsureStaff").hidden = !sc;
+  if (sc) for (const nm of sc) {
+    const st = seed.staff.find((s) => s.name === nm);
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = nm;
+    b.onclick = () => { if (st) { draft.staff = st.id; draft.anyStaff = false; } sw.hidden = true; $("unsureStaff").hidden = true; renderStaffChips(); refreshFlags(null); };
+    sb.appendChild(b);
+  }
+}
 function fillDraft(parsed) {
+  lastParsed = parsed;
   draft.services = new Set(parsed.services.map((s) => s.id));
   draft.staff = parsed.staff ? parsed.staff.id : null;
   draft.anyStaff = parsed.anyStaff;
@@ -151,12 +256,82 @@ function fillDraft(parsed) {
   if (parsed.time) $("inTime").value = parsed.time;
   if (parsed.customerName) $("inName").value = parsed.customerName;
   if (parsed.phone) $("inPhone").value = parsed.phone;
+  renderFixes(parsed);
+  renderChoices(parsed);
+  $("moneyLine").textContent = parsed.money
+    ? `Số tiền máy nghe được trong câu nói: ${fmtVND(parsed.money.amount)}${/lóng/.test(parsed.money.via) ? " (khách đọc bằng tiếng lóng — kiểm tra giúp)" : ""}`
+    : "";
+  const notes = [];
+  if (parsed.bookedForOther) notes.push("Đơn này đặt hộ cho người khác.");
+  if (parsed.extraPerson) notes.push(`Có thêm người đi cùng: ${parsed.extraPerson} — tiệm sẽ ghi chú để chuẩn bị.`);
+  if (parsed.askAvailability) notes.push("Câu này giống đang HỎI trống lịch hơn là đặt luôn — kiểm tra giúp.");
+  if (parsed.unknownTerms && parsed.unknownTerms.length) notes.push(`Có dịch vụ tiệm chưa có trong thực đơn (${parsed.unknownTerms.join(", ")}) — máy giữ nguyên lời khách, không tự bịa.`);
+  if (parsed.nameFromBook) notes.push("Tên lấy từ sổ khách cũ theo số điện thoại, không lấy từ giọng nói.");
+  $("noteLine").textContent = notes.join(" ");
   refreshFlags(parsed);
 }
 
 /* ---------------- Luồng giọng nói ---------------- */
-let recording = null;
 function setStatus(t) { $("voiceStatus").textContent = t; }
+
+/* Thu âm PCM THÔ bằng WebAudio (TUNING 30/12): bản cũ dùng MediaRecorder (webm/opus nén,
+   bitrate mặc định) rồi mới giải nén — mất chi tiết giọng ngay từ cửa vào. Đường mới lấy
+   mẫu Float32 trực tiếp từ micro, tắt DSP của trình duyệt (echo/noise/AGC tự động hay bóp
+   méo giọng nói gần) và tự chuẩn hoá mức âm ở prepPcm. Dự phòng: ScriptProcessor khi không
+   có AudioWorklet, cuối cùng mới quay về MediaRecorder. */
+async function startPcmCapture() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+  });
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  const src = ctx.createMediaStreamSource(stream);
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(mute); mute.connect(ctx.destination);
+  const chunks = []; let total = 0;
+  const push = (d) => { const c = new Float32Array(d); chunks.push(c); total += c.length; };
+  let node = null, mode = "worklet";
+  try {
+    await ctx.audioWorklet.addModule("pcm-worklet.js");
+    node = new AudioWorkletNode(ctx, "sd-pcm-capture");
+    node.port.onmessage = (e) => push(e.data);
+    src.connect(node);
+  } catch (e) {
+    mode = "script";
+    node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = (ev) => push(ev.inputBuffer.getChannelData(0));
+    src.connect(node); node.connect(mute);
+  }
+  return {
+    mode,
+    async stop() {
+      stream.getTracks().forEach((t) => t.stop());
+      try { node.disconnect(); } catch (e) {}
+      const sr = ctx.sampleRate;
+      try { await ctx.close(); } catch (e) {}
+      const all = new Float32Array(total);
+      let off = 0; for (const c of chunks) { all.set(c, off); off += c.length; }
+      return pcmTo16k(all, sr);
+    }
+  };
+}
+async function startMediaRecorderCapture() { // dự phòng cuối khi WebAudio không dùng được
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const rec = new MediaRecorder(stream);
+  const chunks = [];
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  const done = new Promise((r) => { rec.onstop = r; });
+  rec.start();
+  return {
+    mode: "mediarecorder",
+    async stop() {
+      rec.stop(); await done;
+      stream.getTracks().forEach((t) => t.stop());
+      return decodeTo16k(new Blob(chunks, { type: rec.mimeType }));
+    }
+  };
+}
+let capture = null;
 
 async function ensureModel() {
   if (Engine.modelLoaded) return;
@@ -175,26 +350,22 @@ async function ensureModel() {
 }
 
 async function startRecording() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const rec = new MediaRecorder(stream);
-  const chunks = [];
-  rec.ondataavailable = (e) => chunks.push(e.data);
-  rec.onstop = async () => {
-    stream.getTracks().forEach((t) => t.stop());
-    $("micBtn").classList.remove("recording"); $("micLabel").textContent = "Bấm để nói";
-    setStatus("Đang nghe lại và chép ra chữ…");
-    try {
-      const pcm = await decodeTo16k(new Blob(chunks, { type: rec.mimeType }));
-      const { text, rtf } = await Engine.transcribe(pcm);
-      showTranscript(text);
-      fillDraft(Parser.parseBooking(text, seed, new Date()));
-      setStatus(`Đã điền nháp xong (chép nhanh gấp ${(1 / Math.max(rtf, 0.001)).toFixed(0)} lần thời gian thật). Kiểm tra đơn bên dưới nhé!`);
-    } catch (err) { setStatus("Có lỗi khi chép giọng nói: " + err.message); }
-  };
-  rec.start();
-  recording = rec;
+  try { capture = await startPcmCapture(); }
+  catch (e) { capture = await startMediaRecorderCapture(); }
   $("micBtn").classList.add("recording"); $("micLabel").textContent = "Đang nghe… bấm để dừng";
   setStatus("Đang nghe… nói xong thì bấm nút lần nữa.");
+}
+async function stopRecording() {
+  const cap = capture; capture = null;
+  $("micBtn").classList.remove("recording"); $("micLabel").textContent = "Bấm để nói";
+  setStatus("Đang nghe lại và chép ra chữ…");
+  try {
+    const pcm = await cap.stop();
+    const { text, rtf } = await Engine.transcribe(prepPcm(pcm, PREP));
+    showTranscript(text);
+    fillDraft(Parser.parseBooking(text, seed, new Date()));
+    setStatus(`Đã điền nháp xong (chép nhanh gấp ${(1 / Math.max(rtf, 0.001)).toFixed(0)} lần thời gian thật). Kiểm tra đơn bên dưới nhé!`);
+  } catch (err) { setStatus("Có lỗi khi chép giọng nói: " + err.message); }
 }
 function showTranscript(text) {
   $("transcriptBox").style.display = "block";
@@ -203,7 +374,7 @@ function showTranscript(text) {
 
 $("micBtn").addEventListener("click", async () => {
   try {
-    if (recording && recording.state === "recording") { recording.stop(); recording = null; return; }
+    if (capture) { await stopRecording(); return; }
     await ensureModel();
     await startRecording();
   } catch (err) {
@@ -216,7 +387,7 @@ $("fileIn").addEventListener("change", async (e) => {
     await ensureModel();
     setStatus("Đang chép file ghi âm…");
     const pcm = await decodeTo16k(f);
-    const { text } = await Engine.transcribe(pcm);
+    const { text } = await Engine.transcribe(prepPcm(pcm, PREP));
     showTranscript(text);
     fillDraft(Parser.parseBooking(text, seed, new Date()));
     setStatus("Đã điền nháp từ file ghi âm. Kiểm tra đơn bên dưới nhé!");
@@ -263,4 +434,4 @@ renderServiceChips(null); renderStaffChips(); refreshFlags(null);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 /* Cho bản test tự động (headless) gọi được */
-window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, draft, ensureModel };
+window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel };

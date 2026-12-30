@@ -58,7 +58,10 @@ async function instantiate(m, name) {
 // session logic (streaming pass, re-decodes, Silero VAD, end of turn) is in the library; this only moves bytes and JSON.
 let x = null;
 const models = {};  // file -> tinyasr_models pointer
-const BEAM = 1;  // beam width of the full-context pass (0: the library's default, 4; 1: greedy): greedy, beam 4 is ~20% slower in wasm
+let BEAM = 1;  // beam width of the full-context pass (0: the library's default, 4; 1: greedy).
+// TUNING 30/12: beam now comes from the page via the init message (app.js DEFAULT_BEAM,
+// overridable with ?beam=N for benchmarking). The old hardcoded greedy (1) was the main
+// accuracy gap vs the native CLI, which runs the library default of 4.
 let S = 0, M = 0;
 function put(b) { const p = x.tinyasr_alloc(b.length); mem().set(b, p); return [p, b.length]; }
 function cstr(s) { return put(new TextEncoder().encode(s + "\0")); }
@@ -106,6 +109,7 @@ onmessage = async ev => {
   const m = ev.data;
   try {
     if (m.type === "init") {
+      if (m.beam != null && m.beam >= 0) BEAM = m.beam;
       vad = new Uint8Array(m.vad);
       para = m.para ? new Uint8Array(m.para) : null;
       x = await instantiate(m, "tinyasr");
