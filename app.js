@@ -271,6 +271,21 @@ function fillDraft(parsed) {
   refreshFlags(parsed);
 }
 
+/* Mức âm đầu vào: RMS của PCM THÔ (trước chuẩn hoá). File giọng Boss đo RMS 0,043 —
+   nhỏ tiếng; ca ồn/nói nhỏ mà máy vẫn im lặng điền nháp như chắc chắn là lừa người dùng.
+   Dưới ngưỡng này thẻ nháp phải hiện dòng nhắc kiểm tra lại (Boss chốt 30/12). */
+function rmsOf(pcm) {
+  let sq = 0; for (let i = 0; i < pcm.length; i++) sq += pcm[i] * pcm[i];
+  return Math.sqrt(sq / Math.max(1, pcm.length));
+}
+const LOW_RMS = 0.05;
+function noteLowVolume(pcm) {
+  if (rmsOf(pcm) >= LOW_RMS) return;
+  const el = $("noteLine");
+  const msg = "Chỗ ồn nghe chưa rõ (tiếng hơi nhỏ hoặc xung quanh ồn) — bạn kiểm lại giúp tiệm nhé.";
+  el.textContent = el.textContent ? msg + " " + el.textContent : msg;
+}
+
 /* ---------------- Luồng giọng nói ---------------- */
 function setStatus(t) { $("voiceStatus").textContent = t; }
 
@@ -364,6 +379,7 @@ async function stopRecording() {
     const { text, rtf } = await Engine.transcribe(prepPcm(pcm, PREP));
     showTranscript(text);
     fillDraft(Parser.parseBooking(text, seed, new Date()));
+    noteLowVolume(pcm);
     setStatus(`Đã điền nháp xong (chép nhanh gấp ${(1 / Math.max(rtf, 0.001)).toFixed(0)} lần thời gian thật). Kiểm tra đơn bên dưới nhé!`);
   } catch (err) { setStatus("Có lỗi khi chép giọng nói: " + err.message); }
 }
@@ -390,6 +406,7 @@ $("fileIn").addEventListener("change", async (e) => {
     const { text } = await Engine.transcribe(prepPcm(pcm, PREP));
     showTranscript(text);
     fillDraft(Parser.parseBooking(text, seed, new Date()));
+    noteLowVolume(pcm);
     setStatus("Đã điền nháp từ file ghi âm. Kiểm tra đơn bên dưới nhé!");
   } catch (err) { setStatus("Có lỗi với file ghi âm: " + err.message); }
 });
@@ -434,4 +451,4 @@ renderServiceChips(null); renderStaffChips(); refreshFlags(null);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 /* Cho bản test tự động (headless) gọi được */
-window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel };
+window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel, rmsOf, noteLowVolume, LOW_RMS };
