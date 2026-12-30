@@ -5,7 +5,10 @@
 const $ = (id) => document.getElementById(id);
 const seed = window.SDSeed, Parser = window.SDParser;
 const MODEL_FILE = "vi.tzf", MODEL_MB = 35.1;
-const CACHE_NAME = "tinyasr-assets-v1";
+const CACHE_NAME = "tinyasr-assets-v2";
+// 30/12 pilot4: model đã thay bằng bản soup s1200 α0,3 — dọn cache asset đời trước
+// để máy khách không tiếp tục dùng model cũ theo URL cũ.
+if (window.caches) { try { caches.keys().then((ks) => ks.forEach((k) => { if (k.startsWith("tinyasr-assets-") && k !== CACHE_NAME) caches.delete(k); })).catch(() => {}); } catch (e) {} }
 /* TUNING 30/12 — KẾT QUẢ ĐO (tests/bench-asr.mjs + tests/wer.py, chi tiết BAO-CAO.md mục 7):
    Trên 4 file có đáp án tuyệt đối (115 từ), WER gộp: beam1 = 2.6% (tốt nhất), beam4 = 6.9%,
    beam8 = 6.9%. Beam lớn KHÔNG giúp bản web này — nó còn đổi dạng số ("250.000 đồng" thay vì
