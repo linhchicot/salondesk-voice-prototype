@@ -13,9 +13,9 @@
   const services = [
     // ---- Nhóm TÓC ----
     { id: "cat-toc",    name: "Cắt tóc",      price: 80000,  aliases: ["cắt tóc", "cắt", "hớt tóc", "sửa tóc", "sửa lại tóc", "cắt sửa tóc"] },
-    { id: "goi-dau",    name: "Gội đầu",      price: 50000,  aliases: ["gội đầu", "gội shampoo", "shampoo"] },
+    { id: "goi-dau",    name: "Gội đầu",      price: 50000,  aliases: ["gội đầu", "gội", "gội shampoo", "shampoo"] },
     { id: "goi-duong-sinh", name: "Gội dưỡng sinh", price: 199000, aliases: ["gội dưỡng sinh", "gội đầu dưỡng sinh", "dưỡng sinh"] },
-    { id: "uon-toc",    name: "Uốn tóc",      price: 600000, aliases: ["uốn tóc", "uốn", "làm xoăn", "uốn lạnh", "uốn nóng"] },
+    { id: "uon-toc",    name: "Uốn tóc",      price: 600000, aliases: ["uốn tóc", "uốn", "làm xoăn", "uốn lạnh", "uốn nóng", "uốn sóng lơi", "sóng lơi"] },
     { id: "nhuom-toc",  name: "Nhuộm tóc",    price: 700000, aliases: ["nhuộm tóc", "nhuộm", "nhuộm màu", "phủ toner", "toner"] },
     { id: "ep-toc",     name: "Ép / Duỗi tóc", price: 500000, aliases: ["ép tóc", "duỗi tóc", "ép duỗi", "duỗi", "ép"] },
     { id: "hap-dau",    name: "Hấp dầu",      price: 150000, aliases: ["hấp dầu", "hấp tóc", "hấp"] },
@@ -31,6 +31,7 @@
     // ---- Nhóm MÓNG / NAIL ----
     { id: "lam-mong",   name: "Làm móng",     price: 150000, aliases: ["làm móng", "làm nail", "nail", "làm lại móng", "làm lại bộ móng", "làm bộ móng", "bộ móng", "làm móng tay", "làm móng chân"] },
     { id: "son-gel",    name: "Sơn gel",      price: 120000, aliases: ["sơn gel", "sơn móng", "sơn móng gel", "gel"] },
+    { id: "son-thuong", name: "Sơn thường",   price: 80000,  aliases: ["sơn thường"] },
     { id: "dap-bot",    name: "Đắp bột",      price: 250000, aliases: ["đắp bột", "làm bột", "móng bột"] },
     { id: "dap-gel",    name: "Đắp gel",      price: 280000, aliases: ["đắp gel", "móng gel cứng"] },
     { id: "up-mong",    name: "Úp móng",      price: 200000, aliases: ["úp móng", "móng úp", "móng giả", "gắn móng giả"] },
@@ -60,6 +61,7 @@
     { id: "massage-body", name: "Massage body", price: 300000, aliases: ["massage body", "mát xa body", "mát xa toàn thân", "massage toàn thân", "body"] },
     { id: "cham-soc-da", name: "Chăm sóc da", price: 250000, aliases: ["chăm sóc da", "facial"] },
     { id: "tri-lieu",   name: "Trị liệu da",  price: 400000, aliases: ["trị liệu da", "trị liệu", "trị mụn", "điều trị da"] },
+    { id: "lay-nhan-mun", name: "Lấy nhân mụn", price: 250000, aliases: ["lấy nhân mụn", "lấy mụn", "nặn mụn"] },
     { id: "triet-long", name: "Triệt lông",   price: 200000, aliases: ["triệt lông", "wax lông", "waxing", "wax"] },
     { id: "tam-trang",  name: "Tắm trắng",    price: 350000, aliases: ["tắm trắng", "tắm dưỡng trắng"] },
     { id: "peeling",    name: "Peeling da",   price: 500000, aliases: ["peeling da", "peeling", "peel da"] },
