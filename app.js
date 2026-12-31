@@ -4,6 +4,44 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const seed = window.SDSeed, Parser = window.SDParser;
+/* Học từ khách sửa thẻ nháp (loại L, 31/12): khách đổi dịch vụ máy đoán sai thành
+   đúng lúc xác nhận -> cặp (dạng nghe sai -> dịch vụ đúng) lưu vào từ điển riêng của
+   tiệm, lần sau parser tự áp với cổng ngữ cảnh + diff + cờ chưa chắc. Prototype lưu
+   localStorage trên máy khách; bản thật lưu server theo tiệm (BAO-CAO mục 15) —
+   parser chỉ nhận danh sách qua seed.learnedFixes nên đổi nơi lưu không đổi logic. */
+const LEARNED_KEY = "sd-voice-learned-fixes-v1";
+function loadLearnedFixes() {
+  try { return JSON.parse(localStorage.getItem(LEARNED_KEY) || "[]"); } catch (e) { return []; }
+}
+seed.learnedFixes = loadLearnedFixes();
+function learnFromCorrection() {
+  if (!lastParsed) return null;
+  const guessed = lastParsed.services || [];
+  const finalIds = [...draft.services];
+  const removed = guessed.filter((g) => !finalIds.includes(g.id));
+  const added = finalIds.filter((id) => !guessed.some((g) => g.id === id))
+    .map((id) => seed.services.find((x) => x.id === id)).filter(Boolean);
+  // Chỉ học khi tín hiệu rõ: đổi 1-1 (máy đoán A, khách sửa thành B), hoặc máy không
+  // đoán được dịch vụ nào mà khách chọn đúng 1 và có cụm lạ máy đã gắn cờ.
+  let heard = null, target = null;
+  if (removed.length === 1 && added.length === 1) {
+    const corr = (lastParsed.corrections || []).find((c) => c.to === removed[0].name);
+    heard = corr ? corr.from : (removed[0].via !== "exact" ? removed[0].heardAs : null);
+    target = added[0];
+  } else if (!guessed.length && added.length === 1 && (lastParsed.unknownTerms || []).length) {
+    heard = lastParsed.unknownTerms[0];
+    target = added[0];
+  }
+  if (!heard || !target) return null;
+  const entry = Parser.makeLearnedFix(heard, target, seed);
+  if (!entry) return null;
+  const list = loadLearnedFixes();
+  const dup = list.find((x) => x.heard === entry.heard && x.serviceId === entry.serviceId);
+  if (dup) dup.count = (dup.count || 1) + 1; else list.push(entry);
+  try { localStorage.setItem(LEARNED_KEY, JSON.stringify(list.slice(-200))); } catch (e) {}
+  seed.learnedFixes = list;
+  return entry;
+}
 const MODEL_FILE = "vi.tzf", MODEL_MB = 35.1;
 const CACHE_NAME = "tinyasr-assets-v3";
 // 31/12 pilot9: model đã thay bằng bản blend9 B3 (soup4 65% + soup7 35%) — dọn cache asset đời trước
@@ -425,6 +463,7 @@ $("confirmBtn").addEventListener("click", () => {
   refreshFlags(null);
   if (miss.length) { $("formMsg").textContent = "Còn thiếu: " + miss.join(", ") + ". Bạn bổ sung giúp tiệm nhé."; return; }
   $("formMsg").textContent = "";
+  learnFromCorrection(); // khách vừa chốt thẻ nháp = sự thật để học (loại L)
   const svcs = [...draft.services].map((id) => seed.services.find((s) => s.id === id));
   const staffName = draft.anyStaff ? "Thợ nào cũng được" : (seed.staff.find((s) => s.id === draft.staff) || {}).name || "Chưa chọn";
   const total = svcs.reduce((a, s) => a + s.price, 0);
@@ -455,4 +494,4 @@ renderServiceChips(null); renderStaffChips(); refreshFlags(null);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 /* Cho bản test tự động (headless) gọi được */
-window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel, rmsOf, noteLowVolume, LOW_RMS };
+window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel, rmsOf, noteLowVolume, LOW_RMS, learnFromCorrection, loadLearnedFixes, LEARNED_KEY };
