@@ -423,7 +423,10 @@
         const d = levenshtein(a, b);
         // Token khác nhau phải "gần âm thật": lev <= 1, hoặc lev 2 nhưng cùng chữ đầu.
         // Chặn ca "cấy mi" -> "xăm mí" (chỉ trùng chữ 'a' + token 'mi' yếu) và "làm nha" -> "làm da".
-        if (d > 2 || (d === 2 && a[0] !== b[0]) || a === "nha" || a === "nhe") { ok = false; break; }
+        // Hư từ/từ ngày-giờ không bao giờ là token bị nghe sai của dịch vụ: chặn
+        // "mặt mai" -> "mắt mèo" (cat eye) và "cho tóc" -> "cắt tóc" (đo thật 31/12).
+        const FUZZY_BLOCK = ["nha", "nhe", "cho", "mai", "nay", "chieu", "sang", "toi", "dem", "gio", "em", "anh", "chi", "be", "voi", "va", "thi", "la", "duoc", "khong", "hom", "ngay"];
+        if (d > 2 || (d === 2 && a[0] !== b[0]) || FUZZY_BLOCK.includes(a)) { ok = false; break; }
         edits += d;
         if (edits > 2) { ok = false; break; }
       }
@@ -458,15 +461,77 @@
   // Loại G hoạt động qua hai đường: (1) bảng aliases của từng dịch vụ trong seed chính là
   // bảng đồng nghĩa ngành (nói tắt/nói lái/từ Anh chêm -> tên chuẩn của tiệm); (2) từ ngành
   // quen thuộc nhưng tiệm KHÔNG có trong menu -> giữ nguyên + cờ, cấm bịa dịch vụ.
-  const INDUSTRY_UNKNOWN = ["phun xam", "xoa xam", "cay mi", "tiem filler", "botox", "nang mui", "cat mi"];
+  const INDUSTRY_UNKNOWN = ["phun xam", "xoa xam", "cay mi", "tiem filler", "filler", "botox", "nang mui", "cat mi", "cham cuu", "ban laser", "laser"];
 
   // Từ vay tiếng Anh trong ngành (loại I): nhận như thực thể riêng; dạng ASR bẻ cong đã biết.
-  const LOANWORDS = ["extension", "combo", "voucher", "booking", "spa"];
+  const LOANWORDS = ["extension", "combo", "voucher", "booking", "spa", "highlight", "balayage", "ombre",
+    "layer", "keratin", "protein", "collagen", "nail", "gel", "acrylic", "french", "facial", "peeling",
+    "detox", "vitamin", "makeup", "classic", "volume", "katun", "hairstroke", "filler", "botox",
+    "serum", "toner", "laser", "scrub", "manicure", "pedicure", "shampoo", "styling", "wax",
+    "massage", "cat eye", "dip powder"];
   const LOANWORD_MANGLED = { petention: "extension", petensen: "extension" };
+
+  // BẢNG PHIÊN ÂM ASR -> TỪ CHUẨN (loại I, vá 31/12/2026 sau ca Boss nói "highlight"
+  // máy ghi "hai lai"). Mọi dạng "nghe sai" dưới đây ĐO THẬT: TTS giọng Việt (Hoài My +
+  // Nam Minh) đọc câu đặt lịch chứa từ, chạy qua đúng pipeline web TinyASR blend9 B3
+  // (tests/gen-loanword-tts.py + tests/harvest-loanwords.mjs, kết quả
+  // tests/loanword-harvest.json) — không đoán chay.
+  // CỔNG NGỮ CẢNH BẮT BUỘC: chỉ sửa khi câu có dấu hiệu đặt lịch/dịch vụ (ctx riêng của
+  // từng dòng, hoặc cổng mặc định), hoặc cả câu chỉ là cụm đó (khách gọi tên dịch vụ).
+  // Ngoài cổng -> giữ nguyên chữ đã nghe (vd "em quát bạn" không thành wax, "thuyền neo
+  // bến" không thành nail). Sửa xong vẫn gắn cờ "nghe chưa chắc" + hiện diff.
+  // [cụm ASR ghi (đã gập dấu), cụm chuẩn, từ ngữ cảnh bắt buộc (null = cổng mặc định)]
+  const PHONETIC_FIX = [
+    ["hai lai", "highlight", ["lam", "nhuom", "toc", "moc", "gay", "dat", "lich"]],
+    ["hai like", "highlight", ["lam", "nhuom", "toc", "moc", "gay", "dat", "lich"]],
+    ["ballet at", "balayage", ["nhuom", "toc", "lam"]],
+    ["balayat", "balayage", ["nhuom", "toc", "lam"]],
+    ["om bo", "ombre", ["nhuom", "mau", "toc"]],
+    ["ong bo", "ombre", ["nhuom", "mau", "toc"]],
+    ["omber", "ombre", ["nhuom", "mau"]],
+    ["co ra tin", "keratin", ["phuc", "hoi", "toc", "hap"]],
+    ["kratin", "keratin", ["phuc", "hoi", "toc"]],
+    ["neo", "nail", ["lam", "son", "mong"]],
+    ["ghe", "gel", ["son"]],
+    ["atrid", "acrylic", ["dap", "mong"]],
+    ["acrit", "acrylic", ["dap", "mong"]],
+    ["jeep powder", "dip powder", ["lam", "mong", "son"]],
+    ["phren", "french", ["son", "mong"]],
+    ["cat ai", "cat eye", ["son", "mong", "mau"]],
+    ["but kinh", "booking", ["lich", "dat"]],
+    ["quat", "wax", ["long", "tay", "chan", "nach"]],
+    ["fasio", "facial", ["lam", "da", "mat"]],
+    ["pelin", "peeling", ["da", "gia", "lam"]],
+    ["de tot", "detox", ["da", "mat"]],
+    ["struct", "scrub", ["tay", "toan", "than", "da"]],
+    ["met ap", "makeup", ["du", "tiec", "trang", "diem", "lam"]],
+    ["stensino", "extension", ["noi", "toc"]],
+    ["extensino", "extension", ["noi", "toc"]],
+    ["petention", "extension", ["noi", "toc", "web", "doc"]],
+    ["petensen", "extension", ["noi", "toc", "web", "doc"]],
+    ["vao cho", "voucher", ["giam", "gia"]],
+    ["ca tun", "katun", ["noi", "mi"]],
+    ["ca tuan", "katun", ["noi", "mi"]],
+    ["hasterco", "hairstroke", ["may", "chan"]],
+    ["hai si co", "hairstroke", ["may", "chan"]],
+    ["mani co", "manicure", ["lam", "mong", "pedicure", "pediser"]],
+    ["pediser", "pedicure", ["lam", "mong", "chan", "mani"]],
+    ["tediser", "pedicure", ["lam", "mong", "chan"]],
+    ["sampo", "shampoo", ["goi", "duong", "am", "toc", "dau"]],
+    ["steling", "styling", ["toc", "tiec", "lam"]],
+    ["steeling", "styling", ["toc", "tiec", "lam"]],
+    ["to no", "toner", ["phu", "nhuom", "mau"]],
+    // Bộ chăm/trâm/trăm/châm (Boss 31/12): nhập ch/tr miền Nam — chỉ sửa khi cụm đi kèm
+    // khóa ngữ cảnh ("sóc da" = dịch vụ, "cứu" = châm cứu ngoài menu), không sửa chéo
+    // giữa 4 từ. "năm trăm" (tiền) và "cài trâm" (vật dụng) xử ở tầng tiền/thợ/dịch vụ.
+    ["tram soc da", "cham soc da", null],
+    ["tram cuu", "cham cuu", null]
+  ];
+  const BOOKING_CTX = ["dat", "lich", "gio", "mai", "chieu", "sang", "toi", "lam", "muon", "qua", "hen"];
 
   function parseBooking(transcript, seed, now) {
     now = now || new Date();
-    const folded = fold(transcript);
+    let folded = fold(transcript);
     const tk = tokens(folded);
     const rawTk = (transcript || "").trim().split(/\s+/);
     const heardAt = (i) => {
@@ -493,6 +558,47 @@
     const d = parseDate(folded, tk, now, out);
     if (d) { out.dateISO = iso(d); out.dateLabel = labelVN(d); }
 
+    // Lớp phiên âm từ Anh (loại I): thay cụm ASR ghi sai bằng từ chuẩn TRƯỚC khi khớp
+    // dịch vụ, nhưng chỉ khi qua cổng ngữ cảnh. Cụm dài xét trước ("hai si co" trước
+    // "hai lai" không liên quan nhưng nguyên tắc chung). Sau thay, folded đồng bộ lại.
+    {
+      const entries = PHONETIC_FIX
+        .map(([heard, canon, ctx]) => ({ heardTk: tokens(heard), canonTk: tokens(canon), canon, ctx }))
+        .sort((a, b) => b.heardTk.length - a.heardTk.length);
+      for (let i = 0; i < tk.length; i++) {
+        for (const e of entries) {
+          const n = e.heardTk.length;
+          if (i + n > tk.length) continue;
+          if (!e.heardTk.every((w, k) => tk[i + k] === w)) continue;
+          if (e.heardTk.join(" ") === e.canon) continue; // đã chuẩn, không ghi diff thừa
+          const whole = i === 0 && n === tk.length;
+          const window = tk.filter((_, k) => k < i || k >= i + n);
+          const gateWords = e.ctx || BOOKING_CTX;
+          if (!whole && !window.some((w) => gateWords.includes(w))) continue;
+          const from = rawTk.length === tk.length
+            ? e.heardTk.map((_, k) => heardAt(i + k)).join(" ")
+            : e.heardTk.join(" ");
+          tk.splice(i, n, ...e.canonTk);
+          correct("loanword", from, e.canon, "I");
+          if (!out.uncertain.includes("loanword")) out.uncertain.push("loanword");
+          if (LOANWORDS.includes(e.canon) && !out.loanwords.includes(e.canon)) out.loanwords.push(e.canon);
+          i += e.canonTk.length - 1;
+          break;
+        }
+      }
+      folded = tk.join(" ");
+    }
+    // Cụm bị khóa ngữ cảnh vật dụng/y tế: "cài trâm" (cài tóc) và "châm cứu" không được
+    // để tầng dịch vụ fuzzy/thợ giành mất (ca thật: "cài trâm tóc" từng bị bắt thành
+    // "Tẩy tóc"). Dịch vụ khớp exact đúng cụm này (nếu tiệm có) thì vẫn được nhận.
+    const blockedSpans = [];
+    for (const phrase of [["cai", "tram"], ["cham", "cuu"]]) {
+      for (let i = 0; i + phrase.length <= tk.length; i++)
+        if (phrase.every((w, k) => tk[i + k] === w)) blockedSpans.push([i, i + phrase.length, phrase.join(" ")]);
+    }
+    const inBlocked = (at, len, alias) =>
+      blockedSpans.some(([s, e, p]) => at < e && s < at + len && fold(alias) !== p);
+
     // Dịch vụ (B + G): gom ứng viên của mọi dịch vụ rồi mới chốt theo điểm khớp, để một
     // cụm nghe được không bị hai dịch vụ giành nhau. Thứ tự ưu tiên: exact > soundfold
     // lệch ít > fuzzy lệch ít. Ca thật: "nhọn tóc" — Uốn thắng fuzzy thường (lev 2) nhưng
@@ -503,13 +609,15 @@
       let best = null;
       for (const alias of svc.aliases) {
         const m = matchPhrase(tk, tokens(fold(alias)));
-        if (!m) continue;
+        if (!m || inBlocked(m.at, tokens(fold(alias)).length, alias)) continue;
         const cand = { ...m, alias, len: tokens(fold(alias)).length, svc };
+        // Exact cụm DÀI thắng exact cụm ngắn của cùng dịch vụ ("nhuộm balayage" phải
+        // giành span khỏi "nhuộm" của Nhuộm tóc, tránh đếm 2 dịch vụ 2 giá).
         if (!best ||
           (best.fuzzy && !cand.fuzzy) ||
+          (!best.fuzzy && !cand.fuzzy && cand.len > best.len) ||
           (best.fuzzy && cand.fuzzy && (cand.sfEdits < best.sfEdits ||
             (cand.sfEdits === best.sfEdits && cand.rawEdits < best.rawEdits)))) best = cand;
-        if (best && !best.fuzzy) break;
       }
       if (best) cands.push(best);
     }
@@ -534,6 +642,8 @@
     for (const term of INDUSTRY_UNKNOWN) {
       if (folded.includes(term) && !out.services.some((s) => fold(s.name) === term || s.heardAs === term)) out.unknownTerms.push(term);
     }
+    // Bỏ từ lạ bị chứa trong từ lạ dài hơn ("filler" trong "tiem filler") — một cờ là đủ.
+    out.unknownTerms = out.unknownTerms.filter((t) => !out.unknownTerms.some((o) => o !== t && o.includes(t)));
     if (out.unknownTerms.length) out.uncertain.push("unknownTerm");
 
     // Thợ (C + A): khớp theo ÂM với roster khép kín.
@@ -561,7 +671,7 @@
       let done = false;
       // Ưu tiên 1: token ở vị trí thợ khớp âm với roster.
       for (let idx = 0; idx < tk.length && !done; idx++) {
-        if (BLOCK.has(tk[idx]) || inSvcSpan(idx)) continue;
+        if (BLOCK.has(tk[idx]) || inSvcSpan(idx) || tk[idx - 1] === "cai") continue;
         const cands = bySound.get(nameSound(tk[idx]));
         if (!cands || !inStaffPosition(idx)) continue;
         if (cands.length === 1) {
@@ -585,7 +695,7 @@
           const cands = bySound.get(nameSound(tk[idx]));
           if (!cands) continue;
           const prev = tk[idx - 1], next = tk[idx + 1], prev2 = tk[idx - 2];
-          if (prev === "la" || prev === "ten") continue;
+          if (prev === "la" || prev === "ten" || prev === "cai") continue;
           if (HONOR.includes(prev) && ["voi", "va", "cung"].includes(prev2)) continue;
           if (SVC_VERB.has(prev)) continue;
           if ((prev && (DIGIT[prev] !== undefined || /^\d+$/.test(prev))) || ["muoi", "nghin", "trieu", "dong"].includes(next)) continue;
