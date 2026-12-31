@@ -830,7 +830,7 @@
     const manualHeard = new Set(PHONETIC_FIX.map(([h]) => h));
     const out = [];
     for (const lf of list) {
-      if (!lf || !lf.heard || !lf.canon || manualHeard.has(lf.heard)) continue;
+      if (!lf || lf.type === "staff" || !lf.heard || !lf.canon || manualHeard.has(lf.heard)) continue;
       const svc = ((seed && seed.services) || []).find((s) => s.id === lf.serviceId);
       if (!svc) continue; // dịch vụ đã bị xóa khỏi menu -> bài học tự hết hạn
       out.push({
@@ -841,6 +841,144 @@
       });
     }
     return out;
+  }
+
+  // ================= NHẬN DIỆN THỢ THEO ROSTER (C + K/L cho tên người) =================
+  // Ca thật Boss 31/12: roster có "Trâm" nhưng nói giọng miền Tây, ASR ghi "chăm/châm"
+  // thì tầng thợ cũ chỉ khớp đúng tên gập dấu nên kiếm không ra. Vá cùng triết lý lớp
+  // K/L của dịch vụ: roster đổi/thêm thợ là tự sinh biến thể nghe-sai (nhập ch/tr,
+  // s/x, d/gi/r, trượt thanh điệu do fold gập, -n/-ng, -t/-c, -m/-n/-ng...), khách sửa
+  // thẻ thì học cặp nghe-sai -> thợ đúng của riêng tiệm. Ưu tiên: tên/alias tay trong
+  // roster > học từ khách (L) > sinh tự động (K). Biến thể/bài học CHỈ áp trong vai
+  // trò thợ rõ ràng (bé/chị/anh X làm, X làm cho em, đặt lịch với X, chọn X, thợ X,
+  // X ơi, nói lẻ tên) + luôn diff + cờ chưa chắc; "chăm sóc da", "năm trăm",
+  // "cài trâm", "châm cứu" bị khóa bởi span dịch vụ/vật dụng/y tế + cổng tiền.
+  const VN_NAME_FOLDED = new Set(VN_NAMES.map((n) => fold(n)));
+  const staffPhrases = (st) => {
+    const raw = [st.name, ...(st.aliases || [])];
+    const seen = new Set(), phrases = [];
+    for (const p of raw) {
+      const f = fold(p);
+      if (!f || seen.has(f) || /\d/.test(f)) continue;
+      seen.add(f);
+      phrases.push({ raw: p, folded: f, tk: tokens(f), isName: p === st.name });
+    }
+    return phrases;
+  };
+  const phraseSoundKey = (tk) => tk.map((t) => t.replace(/y/g, "i")).join(" ");
+  function makeLearnedStaffFix(heard, staff, seed) {
+    const heardF = fold(heard || "");
+    if (!staff || !heardF || /\d/.test(heardF)) return null;
+    const heardTk = tokens(heardF);
+    if (heardTk.length > 3) return null;
+    // Dạng nghe sai của tên người có thể là từ thường ("chăm") — bài học của tiệm +
+    // cổng vai trò thợ là đủ an toàn; chỉ chặn hư từ/xưng hô/thời gian/tiền thuần túy.
+    const HARD = new Set(["be", "chi", "anh", "em", "co", "chu", "tho", "lam", "dat", "lich",
+      "mai", "hom", "nay", "chieu", "sang", "toi", "gio", "ruoi", "tram", "nghin", "trieu", "dong", "oi", "nha", "nhe"]);
+    if (heardTk.every((w) => HARD.has(w))) return null;
+    if (heardTk.length === 1 && heardTk[0].length < 2) return null;
+    if (heardF === fold(staff.name)) return null;
+    for (const other of (seed && seed.staff) || []) {
+      if (other.id === staff.id) continue;
+      // Không học đè lên tên/alias chuẩn của thợ khác: roster tay thắng bài học.
+      if (staffPhrases(other).some((p) => phraseSoundKey(p.tk) === phraseSoundKey(heardTk))) return null;
+    }
+    for (const svc of (seed && seed.services) || [])
+      if (svcPhrases(svc).some((p) => p.folded === heardF)) return null;
+    return { type: "staff", heard: heardF, canon: fold(staff.name), staffId: staff.id,
+      display: staff.name, count: 1, source: "learned" };
+  }
+  function buildStaffDictionary(seed, opts) {
+    opts = opts || {};
+    const staff = (seed && seed.staff) || [];
+    const entries = [];
+    const exactSound = new Map(); // soundKey -> Set(staffId)
+    for (const st of staff) for (const p of staffPhrases(st)) {
+      const k = phraseSoundKey(p.tk);
+      if (!exactSound.has(k)) exactSound.set(k, new Set());
+      exactSound.get(k).add(st.id);
+      entries.push({ heard: p.folded, heardTk: p.tk, staff: st, prio: 0,
+        kind: p.isName ? "exact" : "alias", via: p.isName ? "exact" : "alias", display: st.name });
+    }
+    // Học từ khách sửa thẻ (L): thợ bị xóa khỏi roster thì bài học tự hết hạn.
+    const learnedList = [
+      ...((opts.learnedStaffFixes) || []),
+      ...((seed && seed.learnedStaffFixes) || []),
+      ...(((opts.learnedFixes) || (seed && seed.learnedFixes) || []).filter((x) => x && (x.type === "staff" || x.staffId)))
+    ];
+    const seenLearned = new Set();
+    for (const lf of learnedList) {
+      if (!lf || !lf.heard || !lf.staffId) continue;
+      const st = staff.find((s) => s.id === lf.staffId);
+      if (!st) continue;
+      const heardTk = tokens(fold(lf.heard));
+      const key = heardTk.join(" ") + "->" + st.id;
+      if (seenLearned.has(key)) continue;
+      seenLearned.add(key);
+      // Bài học không được đè tên chuẩn của thợ khác (roster tay thắng).
+      const exactOwners = exactSound.get(phraseSoundKey(heardTk));
+      if (exactOwners && [...exactOwners].some((id) => id !== st.id)) continue;
+      entries.push({ heard: heardTk.join(" "), heardTk, staff: st, prio: 1,
+        kind: "learned", via: "learned", display: st.name });
+    }
+    if (opts.autoFix === false || opts.autoStaffFix === false) return entries;
+    // Sinh tự động (K) từ roster hiện tại.
+    const INITIAL_RULES = new Set(["ch/tr", "tr/ch", "s/x", "x/s", "gi/d", "gi/r", "d/r", "d/gi", "r/d", "r/gi"]);
+    const FINAL_RULES = new Set(["-ng/-n", "-n/-ng", "-t/-c", "-c/-t", "-ch/-t", "-ch/-c", "-nh/-n", "-m/-n", "-m/-ng"]);
+    for (const st of staff) {
+      const mine = [];
+      for (const phrase of staffPhrases(st)) {
+        if (phrase.tk.length > 3) continue;
+        for (let pos = 0; pos < phrase.tk.length; pos++) {
+          const tok = phrase.tk[pos];
+          if (phrase.tk.length === 1 && tok.length <= 2) continue; // My/Mi/Ly: chỉ khớp âm i/y
+          const pushVariant = (heardTk, rule) => {
+            const heard = heardTk.join(" ");
+            if (!heard || heard === phrase.folded) return;
+            // Biến thể trùng tên chuẩn thợ khác vẫn GIỮ để tầng chọn phát hiện nhập
+            // nhằng nhập âm (roster có cả Trâm+Chăm -> chip), không tự áp vượt exact.
+            if (phrase.tk.length === 1) {
+              const h = heardTk[0];
+              const initialOnly = INITIAL_RULES.has(rule);
+              // Biến thể đuôi/vần rơi vào tên người thật khác hoặc từ thường thì bỏ:
+              // "Trang" không tự thành Trâm, "Trân" không tự thành Trâm. Riêng nhập
+              // âm đầu miền Nam (ch/tr...) là ca Boss báo nên giữ, cổng vai trò thợ gác.
+              if (!initialOnly && (COMMON_TOKENS.has(h) || VN_NAME_FOLDED.has(h))) return;
+              if (h.length < 3) return;
+            }
+            mine.push({ heard, heardTk, staff: st, prio: 2, kind: "auto",
+              via: "auto:" + rule, display: st.name });
+          };
+          const tvs = tokenVariants(tok);
+          for (const { v, rule } of tvs) {
+            const heardTk = [...phrase.tk];
+            heardTk[pos] = v;
+            pushVariant(heardTk, rule);
+          }
+          // Ghép nhập âm đầu + đuôi cùng token (vd Trâm -> Chăng): chỉ khi dạng nghe
+          // không phải tên/từ thường, và vẫn phải qua cổng vai trò thợ mạnh.
+          let combos = 0;
+          for (const a of tvs.filter((x) => INITIAL_RULES.has(x.rule))) {
+            for (const b of tokenVariants(a.v).filter((x) => FINAL_RULES.has(x.rule))) {
+              if (++combos > 8) break;
+              const heardTk = [...phrase.tk];
+              heardTk[pos] = b.v;
+              pushVariant(heardTk, a.rule + "+" + b.rule);
+            }
+            if (combos > 8) break;
+          }
+        }
+      }
+      const seenMine = new Set();
+      for (const e of mine) {
+        const k = phraseSoundKey(e.heardTk);
+        if (seenMine.has(k)) continue;
+        seenMine.add(k);
+        if (seenMine.size > 40) break;
+        entries.push(e);
+      }
+    }
+    return entries;
   }
 
   function parseBooking(transcript, seed, now, opts) {
@@ -1003,72 +1141,149 @@
     out.unknownTerms = out.unknownTerms.filter((t) => !out.unknownTerms.some((o) => o !== t && o.includes(t)));
     if (out.unknownTerms.length) out.uncertain.push("unknownTerm");
 
-    // Thợ (C + A): khớp theo ÂM với roster khép kín.
+    // Thợ (C + A + K/L): khớp theo roster khép kín. Tên/alias tay thắng bài học khách
+    // sửa, bài học thắng biến thể tự sinh; biến thể/bài học chỉ áp ở vai trò thợ rõ.
     if (/tho nao cung duoc|ai (lam )?cung duoc|tho nao cung ok/.test(folded)) out.anyStaff = true;
+    out.staffHeardCandidate = null;
     if (!out.anyStaff) {
-      const HONOR = ["be", "chi", "anh", "em", "tho", "ban", "cho"];
+      const HONOR = ["be", "chi", "anh", "em", "tho", "ban", "co", "chu"];
       const BLOCK = new Set(["lam", "cat", "goi", "son", "uon", "nhuom", "ep", "hap", "massage", "mong", "gel", "toc", "dau"]);
-      // Token nằm TRONG cụm dịch vụ đã chốt thì không phải tên thợ ("mi" trong "nối mi volume"
-      // từng bị bắt oan thành thợ My). Token đi sau "với/và/cùng + xưng hô" là NGƯỜI ĐI CÙNG,
-      // không phải thợ ("đặt cho em với chị Lan").
-      const inSvcSpan = (idx) => claimed.some(([s, e]) => idx >= s && idx < e);
-      // "tuần sau/trước/này" gập dấu trùng tên Tuấn: eval Jev bắt oan thợ Tuấn từ
-      // "dặm lại tuần sau". Chỉ chặn đúng cụm thời gian, "bé Tuấn làm" vẫn nhận.
-      const isTemporalTuan = (idx) => tk[idx] === "tuan" &&
-        (["sau", "truoc", "nay"].includes(tk[idx + 1]) || tk[idx - 1] === "trong");
-      const inStaffPosition = (idx) => {
-        const prev = tk[idx - 1], next = tk[idx + 1], prev2 = tk[idx - 2];
-        if (isTemporalTuan(idx)) return false;
-        if (prev === "la" || prev === "ten") return false;
-        if (HONOR.includes(prev) && ["voi", "va", "cung"].includes(prev2)) return false;
-        if ((prev && (DIGIT[prev] !== undefined || /^\d+$/.test(prev))) || ["muoi", "nghin", "trieu", "dong"].includes(next)) return false;
-        return HONOR.includes(prev) || next === "lam";
-      };
-      const bySound = new Map();
-      for (const st of seed.staff) {
-        const k = nameSound(st.name);
-        if (!bySound.has(k)) bySound.set(k, []);
-        bySound.get(k).push(st);
-      }
-      let done = false;
-      // Ưu tiên 1: token ở vị trí thợ khớp âm với roster.
-      for (let idx = 0; idx < tk.length && !done; idx++) {
-        if (BLOCK.has(tk[idx]) || inSvcSpan(idx) || tk[idx - 1] === "cai") continue;
-        const cands = bySound.get(nameSound(tk[idx]));
-        if (!cands || !inStaffPosition(idx)) continue;
-        if (cands.length === 1) {
-          out.staff = { id: cands[0].id, name: cands[0].name, via: "exact" };
-          if (fold(cands[0].name) !== tk[idx]) { correct("staff", heardAt(idx), cands[0].name, "C"); out.uncertain.push("staff"); out.staff.via = "soundmatch"; }
-          done = true;
-        } else {
-          out.choices.staff = cands.map((s) => s.name);
-          out.uncertain.push("staff");
-          done = true;
-        }
-      }
-      // Ưu tiên 2 (câu cụt, loại H): đúng một tên thợ xuất hiện trong câu, ngoài vị trí tên khách.
-      // Rào thêm: token là TÂN NGỮ của động từ dịch vụ ("mi" sau nối/uốn/cấy/phun...) thì là
-      // một phần của dịch vụ, không phải tên thợ.
       const SVC_VERB = new Set(["noi", "uon", "cay", "phun", "xam", "thao", "dap", "son", "lam", "cat", "goi", "nhuom", "ep", "hap", "tay", "triet", "tam", "ve", "gan"]);
-      if (!done) {
-        const hits = [];
-        for (let idx = 0; idx < tk.length; idx++) {
-          if (BLOCK.has(tk[idx]) || inSvcSpan(idx)) continue;
-          const cands = bySound.get(nameSound(tk[idx]));
-          if (!cands) continue;
-          const prev = tk[idx - 1], next = tk[idx + 1], prev2 = tk[idx - 2];
-          if (isTemporalTuan(idx)) continue;
-          if (prev === "la" || prev === "ten" || prev === "cai") continue;
-          if (HONOR.includes(prev) && ["voi", "va", "cung"].includes(prev2)) continue;
-          if (SVC_VERB.has(prev)) continue;
-          if ((prev && (DIGIT[prev] !== undefined || /^\d+$/.test(prev))) || ["muoi", "nghin", "trieu", "dong"].includes(next)) continue;
-          for (const c of cands) hits.push({ st: c, idx });
+      const inSvcSpan = (idx, len) => claimed.some(([s, e]) => idx < e && s < idx + len);
+      const inBlockedSpan = (idx, len) => blockedSpans.some(([s, e]) => idx < e && s < idx + len);
+      const isNumberTok = (t) => t !== undefined && (DIGIT[t] !== undefined || /^\d+$/.test(t));
+      // Cụm thời gian/tiền gập dấu trùng tên người: tuần->Tuấn, lần->Lan, mai, trăm->Trâm.
+      const isTemporalOrMoneyPhrase = (idx, len) => {
+        const t = tk[idx], next = tk[idx + len], prev = tk[idx - 1];
+        if (len === 1 && t === "tuan" && (["sau", "truoc", "nay"].includes(next) || prev === "trong")) return true;
+        if (len === 1 && t === "lan" && ["sau", "truoc", "nay", "dau", "cuoi"].includes(next)) return true;
+        if (len === 1 && t === "mai" && (["ngay", "chieu", "sang", "toi", "dem"].includes(prev) ||
+          ["em", "anh", "chi", "qua", "lam", "minh"].includes(next))) return true;
+        if (isNumberTok(prev) || prev === "muoi") return true; // năm trăm / mười Trâm(?)
+        if (["nghin", "ngan", "trieu", "dong"].includes(next) && (isNumberTok(prev) || t === "tram")) return true;
+        return false;
+      };
+      const staffContext = (idx, len) => {
+        const prev = tk[idx - 1], prev2 = tk[idx - 2], prev3 = tk[idx - 3], prev4 = tk[idx - 4];
+        const next = tk[idx + len], next2 = tk[idx + len + 1];
+        if (inSvcSpan(idx, len) || inBlockedSpan(idx, len)) return { blocked: true };
+        if (BLOCK.has(tk[idx])) return { blocked: true };
+        if (prev === "cai") return { blocked: true }; // cài trâm/chăm = vật dụng
+        if (len === 1 && ((tk[idx] === "cham" && ["chi", "soc", "cuu"].includes(next)) ||
+            (tk[idx] === "tram" && ["soc", "cuu"].includes(next)))) return { blocked: true };
+        if ((prev === "la" || prev === "ten" || prev === "khach") && prev2 !== "tho") return { blocked: true };
+        if (isTemporalOrMoneyPhrase(idx, len)) return { blocked: true };
+        const companion = HONOR.includes(prev) && ["voi", "va", "cung"].includes(prev2) &&
+          next !== "lam" && !(prev3 === "lich" && ["dat", "hen"].includes(prev4));
+        if (companion) return { blocked: true, companion: true };
+        const lone = idx === 0 && len === tk.length;
+        const datLichVoi = prev === "voi" &&
+          (["dat", "hen", "lich", "lam", "qua", "book"].includes(prev2) ||
+            (prev2 === "lich" && ["dat", "hen"].includes(prev3)) ||
+            [prev2, prev3, prev4].includes("lich"));
+        // Xưng hô + tên chỉ mạnh khi mẫu câu là vai thợ thật: "bé/chị Chăm làm/ơi/
+        // chiều mai" qua; "em chăm chỉ" không qua (em là người nói, chăm là động từ).
+        const honorStrong = (["be", "chi", "anh", "co", "chu", "tho", "ban"].includes(prev) &&
+            (next === undefined || ["lam", "oi", "nha", "nhe", "ne", "chieu", "sang", "toi", "mai", "hom", "ngay", "gio"].includes(next) ||
+              /^\d+$/.test(next || ""))) ||
+          (prev === "em" && ["lam", "oi"].includes(next));
+        const strong = lone || honorStrong || prev === "tho" ||
+          (prev === "vien" && prev2 === "nhan") ||
+          ["chon", "nho", "goi"].includes(prev) || datLichVoi ||
+          (["cho", "de", "muon", "can"].includes(prev) && next === "lam") ||
+          next === "lam" || next === "oi" ||
+          (next === "phu" && next2 === "trach") || next === "nhan" ||
+          (prev === "lich" && ["dat", "hen"].includes(prev2));
+        // Tân ngữ động từ dịch vụ ("nối mi") không phải thợ, trừ khi chính nó đứng
+        // trước "làm" ở vai chủ thể ("Trâm làm") hoặc có xưng hô/thợ đứng trước.
+        if (SVC_VERB.has(prev) && !HONOR.includes(prev) && next !== "lam") return { blocked: true };
+        return { strong, lone, fragment: !strong };
+      };
+      const dict = buildStaffDictionary(seed, opts);
+      const matches = [];
+      const maxLen = Math.max(1, ...dict.map((e) => e.heardTk.length));
+      for (let idx = 0; idx < tk.length; idx++) {
+        for (let len = Math.min(maxLen, tk.length - idx); len >= 1; len--) {
+          const spanTk = tk.slice(idx, idx + len);
+          const spanKey = phraseSoundKey(spanTk);
+          const ctx = staffContext(idx, len);
+          if (ctx.blocked) continue;
+          for (const e of dict) {
+            if (e.heardTk.length !== len || phraseSoundKey(e.heardTk) !== spanKey) continue;
+            // Exact/alias tay được phép câu cụt (fragment) như cũ; bài học/biến thể
+            // tự sinh bắt buộc vai trò thợ mạnh hoặc nói lẻ tên.
+            if (e.prio > 0 && !ctx.strong) continue;
+            matches.push({ ...e, idx, len, strong: !!ctx.strong, lone: !!ctx.lone,
+              heardRaw: spanTk.map((_, k) => heardAt(idx + k)).join(" ") });
+          }
         }
-        const uniq = [...new Map(hits.map((h) => [h.st.id, h])).values()];
-        if (uniq.length === 1) {
-          out.staff = { id: uniq[0].st.id, name: uniq[0].st.name, via: "fragment" };
+      }
+      matches.sort((a, b) => (a.prio - b.prio) || (b.strong - a.strong) ||
+        (b.len - a.len) || (a.idx - b.idx));
+      if (matches.length) {
+        const top = matches[0];
+        const sameSpan = matches.filter((m) => m.prio === top.prio && m.strong === top.strong &&
+          m.idx === top.idx && m.len === top.len);
+        let uniqStaff = [...new Map(sameSpan.map((m) => [m.staff.id, m])).values()];
+        // Roster có cả hai tên chỉ khác nhập âm đầu (Trâm/Chăm, Xuyến/Suyến): ASR ghi
+        // một chính tả nhưng giọng Nam hai tên nghe như một -> chip, không tự chốt.
+        if (top.prio === 0 && uniqStaff.length === 1) {
+          const spanKey = phraseSoundKey(tk.slice(top.idx, top.idx + top.len));
+          const autoAlt = dict.filter((m) => m.heardTk.length === top.len &&
+            phraseSoundKey(m.heardTk) === spanKey &&
+            m.kind === "auto" && m.staff.id !== top.staff.id &&
+            /^auto:(ch\/tr|tr\/ch|s\/x|x\/s|gi\/d|gi\/r|d\/r|d\/gi|r\/d|r\/gi)$/.test(m.via));
+          if (autoAlt.length) uniqStaff = [top, ...new Map(autoAlt.map((m) => [m.staff.id, m])).values()];
+        }
+        if (uniqStaff.length > 1) {
+          // Đồng âm trong roster (My/Mi, Trâm/Chăm cùng có mặt): không đoán, hiện chip.
+          out.choices.staff = uniqStaff.map((m) => m.staff.name);
           out.uncertain.push("staff");
-          if (fold(uniq[0].st.name) !== tk[uniq[0].idx]) correct("staff", heardAt(uniq[0].idx), uniq[0].st.name, "H");
+          out.staffHeardCandidate = { heard: top.heardRaw, idx: top.idx, via: "choice" };
+        } else {
+          const m = uniqStaff[0];
+          const canonFolded = fold(m.staff.name);
+          const heardFolded = tk.slice(m.idx, m.idx + m.len).join(" ");
+          out.staff = { id: m.staff.id, name: m.staff.name,
+            via: m.kind === "exact" && !m.strong ? "fragment" : m.via, heardAs: m.heardRaw };
+          if (heardFolded !== canonFolded) {
+            const rule = m.kind === "learned" ? "L" : m.kind === "auto" ? "K" : "C";
+            correct("staff", m.heardRaw, m.staff.name, rule);
+            out.uncertain.push("staff");
+            if (m.kind === "exact") out.staff.via = "soundmatch";
+            out.staffHeardCandidate = { heard: m.heardRaw, idx: m.idx, via: m.kind };
+          } else if (!m.strong) {
+            out.uncertain.push("staff"); // câu cụt exact: giữ cờ như hành vi cũ
+          }
+        }
+      }
+      // Ứng viên tên thợ máy chưa nhận được: để app học khi khách tự chọn đúng thợ
+      // lúc chốt thẻ (loại L cho thợ). Chỉ quét mẫu vai trò thợ mạnh, tránh học rác.
+      if (!out.staff && !out.choices.staff) {
+        const CAND_STOP = new Set([...BLOCK, ...HONOR, "oi", "nha", "nhe", "ne", "mai", "hom", "nay",
+          "chieu", "sang", "toi", "dem", "ngay", "gio", "ruoi", "lich", "dat", "hen", "qua", "di",
+          "cho", "voi", "va", "cung", "la", "ten", "khach", "cai", "khong", "duoc", "roi", "nua",
+          "muon", "can", "chon", "nho", "goi", "de", "se", "da", "dang", "thi", "ma", "o", "tai",
+          "tram", "nghin", "trieu", "dong", ...Object.keys(DIGIT), "muoi"]);
+        outer:
+        for (let idx = 0; idx < tk.length; idx++) {
+          const ctx = staffContext(idx, 1);
+          if (ctx.blocked || !ctx.strong || CAND_STOP.has(tk[idx]) || isNumberTok(tk[idx])) continue;
+          // Mẫu mạnh phải có neo thật: xưng hô/thợ/chọn/nhờ/gọi/đặt-với đứng trước,
+          // hoặc token đứng ngay trước "làm/ơi". Tránh nuốt từ thường đầu câu.
+          const prev = tk[idx - 1], next = tk[idx + 1];
+          const anchored = HONOR.includes(prev) || ["chon", "nho", "goi", "voi"].includes(prev) ||
+            next === "lam" || next === "oi";
+          if (!anchored) continue;
+          let len = 1;
+          const rawNext = rawTk[idx + 1] || "";
+          if (idx + 1 < tk.length && /^[A-ZÀ-Ỹ]/.test(rawNext) && !CAND_STOP.has(tk[idx + 1]) &&
+              !inSvcSpan(idx + 1, 1) && tk[idx + 2] === "lam") len = 2;
+          out.staffHeardCandidate = {
+            heard: tk.slice(idx, idx + len).map((_, k) => heardAt(idx + k)).join(" "),
+            idx, via: "unmatched"
+          };
+          break outer;
         }
       }
     }
@@ -1142,7 +1357,10 @@
         while (j < tk.length && HONOR_TK.includes(tk[j])) j++;
         if (j === i + 1) continue;
         const candIdx = [];
-        while (j < tk.length && candIdx.length < 2 && !NAME_BLOCK.has(tk[j]) && tk[j] !== "lam") { candIdx.push(j); j++; }
+        // "làm cho em chiều mai" là thời gian, không phải đặt hộ cho khách tên "Chiều":
+        // token thời gian/dịch vụ là biên dừng, kể cả ở vị trí tên đầu tiên.
+        while (j < tk.length && candIdx.length < 2 && !NAME_BLOCK.has(tk[j]) && tk[j] !== "lam" &&
+               !NAME_STOP.has(tk[j]) && !(candIdx.length && SVC_TOKENS.has(tk[j]))) { candIdx.push(j); j++; }
         if (!candIdx.length || tk[j] === "lam") continue;
         out.customerName = capName(candIdx.map((k) => heardAt(k)).join(" "));
         nameTokCount = candIdx.length;
@@ -1244,5 +1462,6 @@
   }
 
   return { fold, parseBooking, buildAutoDictionary, makeLearnedFix,
+    buildStaffDictionary, makeLearnedStaffFix,
     _internals: { readNumber, parseDate, parseTime, parseMoney, levenshtein, nameSound, spellKey, southKey, toneSig, nameAlternatives, VN_NAMES, tokenVariants, englishRespell, genericRespell, isEnglishTok } };
 });
