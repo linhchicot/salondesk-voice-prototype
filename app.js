@@ -5,8 +5,8 @@
 const $ = (id) => document.getElementById(id);
 const seed = window.SDSeed, Parser = window.SDParser;
 const MODEL_FILE = "vi.tzf", MODEL_MB = 35.1;
-const CACHE_NAME = "tinyasr-assets-v2";
-// 30/12 pilot4: model đã thay bằng bản soup s1200 α0,3 — dọn cache asset đời trước
+const CACHE_NAME = "tinyasr-assets-v3";
+// 31/12 pilot9: model đã thay bằng bản blend9 B3 (soup4 65% + soup7 35%) — dọn cache asset đời trước
 // để máy khách không tiếp tục dùng model cũ theo URL cũ.
 if (window.caches) { try { caches.keys().then((ks) => ks.forEach((k) => { if (k.startsWith("tinyasr-assets-") && k !== CACHE_NAME) caches.delete(k); })).catch(() => {}); } catch (e) {} }
 /* TUNING 30/12 — KẾT QUẢ ĐO (tests/bench-asr.mjs + tests/wer.py, chi tiết BAO-CAO.md mục 7):

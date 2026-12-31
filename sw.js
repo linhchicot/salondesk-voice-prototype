@@ -1,6 +1,6 @@
 // Service Worker cho prototype đặt lịch bằng giọng nói:
 // cache-first cho bộ nghe TinyASR (WASM + model) và file tĩnh — tải 1 lần, dùng offline.
-const CACHE = "salondesk-voice-v5";
+const CACHE = "salondesk-voice-v6";
 const CORE = ["./", "index.html", "app.js", "seed.js", "parser.js", "asr-worker.js", "pcm-worklet.js",
   "tinyasr.wasm", "tinyasr-relaxed.wasm",
   "models/vi.tzf.gz", "models/silero_vad.onnx.gz", "models/tinypar.tpar.gz"];
