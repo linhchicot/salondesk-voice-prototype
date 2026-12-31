@@ -590,7 +590,261 @@
   ];
   const BOOKING_CTX = ["dat", "lich", "gio", "mai", "chieu", "sang", "toi", "lam", "muon", "qua", "hen"];
 
-  function parseBooking(transcript, seed, now) {
+  // ================= LỚP TỰ THÍCH ỨNG THEO MENU (loại K) + HỌC TỪ KHÁCH SỬA (loại L) ====
+  // Boss hỏi 31/12: "nếu tao đổi dịch vụ hoặc tên dịch vụ thì sao" — bảng PHONETIC_FIX
+  // thu hoạch tay không theo kịp menu. Lớp K SINH dạng nghe-sai từ chính menu hiện tại
+  // mỗi lần menu đổi (không sửa code tay): nhập âm tiếng Việt (ch/tr, s/x, d/gi/r,
+  // -n/-ng, -t/-c, -ch/-t, -nh/-n, -m/-n, uo/o, ai/ay; hỏi/ngã + thanh điệu đã được
+  // fold() gập mất dấu nên tự khớp) + phiên âm từ Anh trong tên (highlight->hai lai,
+  // setting->se ting, body->bo dy). Kiểm soát nổ tổ hợp: mỗi biến thể chỉ đổi ĐÚNG MỘT
+  // token của cụm chuẩn (ngoại lệ cụm uom->on đo thật: nhuộm->nhọn), trần 60 biến
+  // thể/dịch vụ, bỏ biến thể trùng tên chuẩn của dịch vụ khác, trùng bảng tay, hoặc
+  // nhập nhằng giữa >=2 dịch vụ. Ưu tiên áp: bảng tay (đo thật) > học từ khách (L) >
+  // sinh tự động (K). Mọi biến thể đều có cổng ngữ cảnh + diff + cờ chưa chắc như chuẩn
+  // cũ; biến thể sinh tự động KHÔNG khóa span khi trượt cổng (nó là phỏng đoán, không
+  // được chặn tầng fuzzy như bảng tay).
+  // Từ tiếng Việt thật tần suất cao (đã gập dấu): biến thể 1 token rơi vào đây thì bỏ
+  // (vd "tram" trăm/trâm, "song" sông, "loi" lỗi) — thà thiếu còn hơn sửa oan.
+  const COMMON_TOKENS = new Set(("anh chi em be co chu bac di mo ban minh toi tao no ho nguoi khach tho " +
+    "la co khong duoc roi nua nha nhe ne oi ha hen thi ma va voi cung cho de o tai trong ngoai tren duoi truoc sau " +
+    "di den qua ve ra vao len xuong lam an uong ngu choi mua ban hoc noi nghe xem biet thay muon can phai se da dang " +
+    "hom nay mai kia ngay tuan thang nam gio phut sang trua chieu toi dem luc khi " +
+    "mot hai ba bon tu nam sau bay tam chin muoi tram nghin trieu dong tien gia het tong " +
+    "nha cua duong pho cho truong benh vien cong ty phong ban ghe giuong cua so " +
+    "tot xau dep lon nho dai ngan cao thap nhanh cham som muon tre gia moi cu " +
+    "song loi xin cam on loi tram cham soc da mat toc tay chan dau lung bung " +
+    "rau ca thit com banh nuoc tra ca phe sua bia ruou cho meo ga vit heo bo " +
+    "cai nay do kia ay nao gi sao the vay cung rat qua lam hon nhat chi con van " +
+    "hang hang hoa cho bua tiec cuoi sinh nhat tet le nghi phep " +
+    // Từ ngữ pháp giờ/ngày/tiền của chính parser: biến thể 1 token không bao giờ được
+    // nuốt chúng (ca thật: alias "duỗi" sinh "rưỡi" -> mọi câu "ba giờ rưỡi" thành Ép tóc).
+    "ruoi kem phut giay dong lit xi chai chuc nghin trieu muoi mot dat lich hen uong an com").split(" "));
+  // Từ điển phát âm Anh->Việt cho từ ngành quen (không phụ thuộc menu: tiệm thêm dịch
+  // vụ chứa các từ này là có sẵn dạng phiên âm). Dạng đã đo thật nằm ở PHONETIC_FIX và
+  // thắng khi trùng; ở đây chỉ bổ sung dạng còn lại + từ chưa thu hoạch.
+  const EN_RESPELL = {
+    highlight: ["hai lai", "hai like", "hai lait"], balayage: ["ba la ya", "balayat", "ballet at"],
+    ombre: ["om bo", "ong bo", "omber", "om bre"], layer: ["lay o", "le o", "lay er"],
+    keratin: ["ke ra tin", "co ra tin", "kratin"], protein: ["pro tin", "po tin"],
+    collagen: ["co la gen", "colagen", "co la zen"], nail: ["neo", "nai o"], gel: ["ghe", "gieo", "gen"],
+    acrylic: ["a cri lic", "atrid", "acrit"], french: ["phren", "ph ren"], facial: ["phay so", "fasio"],
+    peeling: ["pi ling", "pelin"], detox: ["de tot", "di tot"], vitamin: ["vi ta min", "vitamin"],
+    makeup: ["met ap", "may cap"], extension: ["ex ten son", "stensino", "extensino"],
+    voucher: ["vao cho", "vau cho"], booking: ["but kinh", "bu kinh"],
+    hairstroke: ["hai si co", "hasterco", "he troc"], manicure: ["mani co", "ma ni cu"],
+    pedicure: ["pediser", "pe di cu"], shampoo: ["sam po", "sampo"], styling: ["steling", "steeling", "tai ling"],
+    toner: ["to no", "to ner"], scrub: ["struct", "sc rap"], spa: ["s pa", "xpa"],
+    massage: ["ma xa", "mat xa"], combo: ["com bo", "compo"], classic: ["cla sic", "clasic"],
+    volume: ["vo lum", "volum"], katun: ["ca tun", "ca tuan"], filler: ["phi lo", "filer"],
+    botox: ["bo toc", "boto"], serum: ["se rum", "serum"], laser: ["lay zo", "la ze"],
+    bill: ["bien", "build"], wax: ["quat", "wac"], setting: ["se ting", "set ting", "xet ting"],
+    body: ["bo dy", "bo di"], perm: ["pom", "pem"], bob: ["bop"], pixie: ["pic xi", "pixi"],
+    mullet: ["mu let", "mullet"], wolf: ["wop", "uop"], curtain: ["co tin", "curtin"],
+    bangs: ["bang"], frenchie: ["phren chi"], ombrehair: ["om bo he"], keratinx: ["ke ra tin"]
+  };
+  function isEnglishTok(t) {
+    if (EN_RESPELL[t]) return true;
+    if (/[fjwz]/.test(t)) return true;
+    if (/(ing|tion|sion|ck|sh|igh|ea|ee|oo|ou|ow)/.test(t)) return true;
+    if (/^(st|sp|sk|sm|sn|sw|bl|cl|fl|gl|pl|sl|br|cr|dr|fr|gr|pr)/.test(t)) return true;
+    if (/[^aeiouy]y$/.test(t) && !/(ay|uy|oy)$/.test(t)) return true; // body, copy
+    if (/(er|or)$/.test(t) && t.length >= 4 && !/^(duong|huong|suong|tuong|luong|thuong|phuong|cuong|guong|muong)$/.test(t)) return true;
+    return false;
+  }
+  // Phiên âm Anh tổng quát cho từ CHƯA có trong từ điển phát âm: luật grapheme -> âm
+  // Việt + tách âm tiết. Trả tối đa 3 dạng. Đây là đường cho tên dịch vụ bịa mới
+  // (vd "perm"->pom, "pixie"->pic xi) mà không cần ai thu hoạch tay trước.
+  function genericRespell(t) {
+    let s = t.toLowerCase();
+    s = s.replace(/igh/g, "ai").replace(/tion/g, "sin").replace(/sion/g, "sin")
+      .replace(/ck/g, "c").replace(/sh/g, "s").replace(/ph/g, "ph").replace(/th/g, "th")
+      .replace(/ea/g, "i").replace(/ee/g, "i").replace(/oo/g, "u").replace(/ou/g, "au")
+      .replace(/ow/g, "au").replace(/ey/g, "ay").replace(/x/g, "c").replace(/w/g, "qu")
+      .replace(/j/g, "gi").replace(/f/g, "ph").replace(/z/g, "d").replace(/v/g, "v")
+      .replace(/(.)\1+/g, "$1"); // tt->t, ll->l...
+    const variants = new Set();
+    const yToI = s.replace(/([^aeiou])y$/, "$1i").replace(/er$/, "o").replace(/or$/, "o");
+    for (const base of [s, yToI]) {
+      // Tách âm tiết: chèn khoảng trắng trước cụm phụ âm đứng trước nguyên âm (trừ đầu).
+      const syl = base.replace(/([aeiouy])([^aeiouy]+)(?=[aeiouy])/g, (m, v, c) =>
+        v + " " + (c.length > 1 ? c.slice(0, -1) + " " + c.slice(-1) : c)).replace(/\s+/g, " ").trim();
+      // Dạng trên tách thừa khi phụ âm cuối âm tiết + đầu âm tiết sau (set-ting): gộp
+      // lại token 1 ký tự vào token sau (se ting thay vì se t ing).
+      const merged = syl.split(" ").reduce((acc, w) => {
+        if (acc.length && acc[acc.length - 1].length === 1) acc[acc.length - 1] += w;
+        else acc.push(w);
+        return acc;
+      }, []).join(" ");
+      variants.add(merged);
+      variants.add(base);
+    }
+    return [...variants].filter((v) => v && v !== t).slice(0, 3);
+  }
+  function englishRespell(t) {
+    const known = EN_RESPELL[t] || [];
+    const generic = genericRespell(t);
+    return [...new Set([...known, ...generic])].slice(0, 4);
+  }
+  // Biến thể nhập âm của MỘT token đã gập dấu. Mỗi luật một biến thể, kèm tên luật.
+  function tokenVariants(t) {
+    const out = [];
+    const add = (v, rule) => { if (v && v !== t && v.length >= 2) out.push({ v, rule }); };
+    if (t.startsWith("ch")) add("tr" + t.slice(2), "ch/tr");
+    if (t.startsWith("tr")) add("ch" + t.slice(2), "tr/ch");
+    if (/^s[^h]/.test(t)) add("x" + t.slice(1), "s/x");
+    if (t.startsWith("x")) add("s" + t.slice(1), "x/s");
+    if (t.startsWith("gi") && t.length > 2 && /[aeiouy]/.test(t[2] || "")) {
+      add("d" + t.slice(2), "gi/d"); add("r" + t.slice(2), "gi/r");
+    } else if (t.startsWith("d")) { add("r" + t.slice(1), "d/r"); add("gi" + t.slice(1), "d/gi"); }
+    if (t.startsWith("r")) { add("d" + t.slice(1), "r/d"); add("gi" + t.slice(1), "r/gi"); }
+    if (/ng$/.test(t)) add(t.slice(0, -2) + "n", "-ng/-n");
+    else if (/n$/.test(t)) add(t + "g", "-n/-ng");
+    if (/ch$/.test(t)) { add(t.slice(0, -2) + "t", "-ch/-t"); add(t.slice(0, -2) + "c", "-ch/-c"); }
+    else if (/t$/.test(t)) add(t.slice(0, -1) + "c", "-t/-c");
+    else if (/c$/.test(t)) add(t.slice(0, -1) + "t", "-c/-t");
+    if (/nh$/.test(t)) add(t.slice(0, -2) + "n", "-nh/-n");
+    if (/m$/.test(t)) { add(t.slice(0, -1) + "n", "-m/-n"); add(t.slice(0, -1) + "ng", "-m/-ng"); }
+    if (t.includes("uom")) add(t.replace("uom", "on"), "uom/on"); // nhuộm->nhọn (đo thật)
+    else if (t.includes("uo")) add(t.replace("uo", "o"), "uo/o");
+    if (/ai$/.test(t)) add(t.slice(0, -2) + "ay", "ai/ay");
+    if (/ay$/.test(t)) add(t.slice(0, -2) + "ai", "ay/ai");
+    if (t.startsWith("ph")) add("p" + t.slice(2), "ph/p");
+    if (t.startsWith("kh")) add("k" + t.slice(2), "kh/k");
+    return out;
+  }
+  const svcPhrases = (svc) => {
+    const raw = [svc.name, ...(svc.aliases || [])];
+    const seen = new Set(), phrases = [];
+    for (const p of raw) {
+      const f = fold(p);
+      if (!f || seen.has(f) || /\d/.test(f)) continue;
+      seen.add(f);
+      phrases.push({ raw: p, folded: f, tk: tokens(f) });
+    }
+    return phrases;
+  };
+  // Sinh toàn bộ từ điển tự động từ menu. Trả entries cùng khuôn PHONETIC_FIX.
+  function buildAutoDictionary(seed) {
+    const services = (seed && seed.services) || [];
+    const canonPhrases = new Set();
+    for (const svc of services) for (const p of svcPhrases(svc)) canonPhrases.add(p.folded);
+    const manualHeard = new Set(PHONETIC_FIX.map(([h]) => h));
+    const staffFolded = new Set(((seed && seed.staff) || []).map((s) => fold(s.name)));
+    const byHeard = new Map(); // heard -> Map(serviceId -> entry)
+    for (const svc of services) {
+      const mine = [];
+      for (const phrase of svcPhrases(svc)) {
+        if (phrase.tk.length > 5) continue;
+        for (let pos = 0; pos < phrase.tk.length; pos++) {
+          const tok = phrase.tk[pos];
+          const pushVariant = (heardTk, via) => {
+            const heard = heardTk.join(" ");
+            if (!heard || heard === phrase.folded) return;
+            if (canonPhrases.has(heard) || manualHeard.has(heard)) return;
+            if (heardTk.length === 1 && (heardTk[0].length < 4 || COMMON_TOKENS.has(heardTk[0]) || staffFolded.has(heardTk[0]))) return;
+            if (heardTk.every((w) => COMMON_TOKENS.has(w))) return;
+            // Neo ngữ cảnh trong cụm: token không đổi, đủ dài, không phải từ thường —
+            // cụm tự nó đã là bằng chứng (vd "nhon soi" còn "soi"). Không neo thì
+            // bắt buộc ngữ cảnh đặt lịch ngoài cụm như bảng tay.
+            const anchor = phrase.tk.some((w, k) => k !== pos && w.length >= 3 && !COMMON_TOKENS.has(w));
+            mine.push({
+              heard, heardTk, canon: phrase.folded, canonTk: phrase.tk,
+              ctx: BOOKING_CTX,
+              opts: { display: phrase.raw, field: "service", rule: "K", uncertain: "service:" + svc.id, auto: true, anchor },
+              serviceId: svc.id, via, phraseLen: phrase.tk.length
+            });
+          };
+          if (isEnglishTok(tok)) {
+            for (const resp of englishRespell(tok))
+              pushVariant([...phrase.tk.slice(0, pos), ...tokens(resp), ...phrase.tk.slice(pos + 1)], "anh:" + tok);
+          }
+          const tvs = tokenVariants(tok);
+          for (const { v, rule } of tvs) {
+            const heardTk = [...phrase.tk];
+            heardTk[pos] = v;
+            pushVariant(heardTk, rule);
+          }
+          // Ghép ĐẦU + ĐUÔI trên cùng một token (ca đo thật 31/12: "nối mi chùm" ASR
+          // ghi "nối mi trùng" = ch->tr và -m->-ng cùng lúc). Chỉ ghép 1 luật đầu +
+          // 1 luật đuôi, trần 8/token, và chỉ trong cụm >=2 token để còn neo ngữ cảnh.
+          if (phrase.tk.length >= 2) {
+            const INITIAL = ["ch/tr", "tr/ch", "s/x", "x/s", "gi/d", "gi/r", "d/r", "d/gi", "r/d", "r/gi", "ph/p", "kh/k"];
+            const FINAL = ["-ng/-n", "-n/-ng", "-t/-c", "-c/-t", "-ch/-t", "-ch/-c", "-nh/-n", "-m/-n", "-m/-ng"];
+            let combos = 0;
+            for (const a of tvs.filter((x) => INITIAL.includes(x.rule))) {
+              for (const b of tokenVariants(a.v).filter((x) => FINAL.includes(x.rule))) {
+                if (++combos > 8) break;
+                const heardTk = [...phrase.tk];
+                heardTk[pos] = b.v;
+                pushVariant(heardTk, a.rule + "+" + b.rule);
+              }
+              if (combos > 8) break;
+            }
+          }
+        }
+      }
+      // Ưu tiên cụm dài + dạng Anh, trần 60/dịch vụ chống nổ tổ hợp.
+      mine.sort((a, b) => (b.phraseLen - a.phraseLen) || (b.heard.length - a.heard.length));
+      const seenMine = new Set();
+      for (const e of mine) {
+        if (seenMine.has(e.heard)) continue;
+        seenMine.add(e.heard);
+        if (seenMine.size > 60) break;
+        if (!byHeard.has(e.heard)) byHeard.set(e.heard, new Map());
+        if (!byHeard.get(e.heard).has(svc.id)) byHeard.get(e.heard).set(svc.id, e);
+      }
+    }
+    // Nhập nhằng giữa >=2 dịch vụ -> bỏ hẳn (không đoán). Cùng dịch vụ nhiều alias
+    // sinh trùng một dạng thì giữ một.
+    const entries = [];
+    for (const [, perSvc] of byHeard) if (perSvc.size === 1) entries.push([...perSvc.values()][0]);
+    return entries;
+  }
+  // Cache theo chữ ký menu: menu đổi (thêm/đổi tên/xóa) là sinh lại, không cần restart.
+  let _autoCache = { sig: null, entries: [] };
+  function autoDictionary(seed) {
+    const sig = JSON.stringify(((seed && seed.services) || []).map((s) => [s.id, s.name, s.aliases || []]));
+    if (_autoCache.sig !== sig) _autoCache = { sig, entries: buildAutoDictionary(seed) };
+    return _autoCache.entries;
+  }
+  // Học từ khách sửa thẻ nháp (loại L): khách đổi dịch vụ máy đoán sai thành đúng ->
+  // cặp (dạng nghe sai -> dịch vụ đúng) vào từ điển riêng của tiệm. Kiểm duyệt tại
+  // cửa: dạng nghe sai phải đủ đặc trưng, không trùng tên chuẩn dịch vụ khác, không
+  // phải cụm từ thường. Prototype lưu localStorage (app.js); bản thật lưu server theo
+  // tiệm (thiết kế ở BAO-CAO mục 15) — parser chỉ nhận danh sách qua seed.learnedFixes.
+  function makeLearnedFix(heard, svc, seed) {
+    const heardF = fold(heard || "");
+    if (!svc || !heardF) return null;
+    const heardTk = tokens(heardF);
+    if (heardTk.length === 1 && (heardTk[0].length < 4 || COMMON_TOKENS.has(heardTk[0]))) return null;
+    if (heardTk.every((w) => COMMON_TOKENS.has(w))) return null;
+    const canon = fold(svc.name);
+    if (heardF === canon) return null;
+    for (const other of (seed && seed.services) || [])
+      if (other.id !== svc.id && svcPhrases(other).some((p) => p.folded === heardF)) return null;
+    if (PHONETIC_FIX.some(([h]) => h === heardF)) return null; // bảng tay đã phủ
+    return { heard: heardF, canon, serviceId: svc.id, display: svc.name, count: 1, source: "learned" };
+  }
+  function learnedEntries(seed, opts) {
+    const list = (opts && opts.learnedFixes) || (seed && seed.learnedFixes) || [];
+    const manualHeard = new Set(PHONETIC_FIX.map(([h]) => h));
+    const out = [];
+    for (const lf of list) {
+      if (!lf || !lf.heard || !lf.canon || manualHeard.has(lf.heard)) continue;
+      const svc = ((seed && seed.services) || []).find((s) => s.id === lf.serviceId);
+      if (!svc) continue; // dịch vụ đã bị xóa khỏi menu -> bài học tự hết hạn
+      out.push({
+        heard: lf.heard, heardTk: tokens(lf.heard), canon: lf.canon, canonTk: tokens(lf.canon),
+        ctx: BOOKING_CTX,
+        opts: { display: lf.display || svc.name, field: "service", rule: "L", uncertain: "service:" + svc.id, learned: true },
+        serviceId: svc.id, via: "learned"
+      });
+    }
+    return out;
+  }
+
+  function parseBooking(transcript, seed, now, opts) {
+    opts = opts || {};
     now = now || new Date();
     let folded = fold(transcript);
     const tk = tokens(folded);
@@ -626,9 +880,19 @@
     // được đi cửa sau qua cổng (vd "lấy nhân muộn" thiếu ngữ cảnh vẫn bị fuzzy bắt).
     const gatedBlockedSpans = [];
     {
-      const entries = PHONETIC_FIX
-        .map(([heard, canon, ctx, opts]) => ({ heardTk: tokens(heard), canonTk: tokens(canon), canon, ctx, opts: opts || {} }))
-        .sort((a, b) => b.heardTk.length - a.heardTk.length);
+      // Thứ tự ưu tiên: bảng tay đo thật (0) > học từ khách sửa (1) > sinh tự động
+      // theo menu (2); trong cùng tầng, cụm dài xét trước. Dạng nghe sai đã có ở
+      // tầng cao hơn thì tầng dưới không được tạo bản sao với cổng lỏng hơn.
+      const manualEntries = PHONETIC_FIX
+        .map(([heard, canon, ctx, o]) => ({ heardTk: tokens(heard), canonTk: tokens(canon), canon, ctx, opts: o || {}, prio: 0 }));
+      const seenHeard = new Set(manualEntries.map((e) => e.heardTk.join(" ")));
+      const learned = learnedEntries(seed, opts).filter((e) => !seenHeard.has(e.heard));
+      learned.forEach((e) => { e.prio = 1; seenHeard.add(e.heard); });
+      const auto = (opts.autoFix === false ? [] : autoDictionary(seed))
+        .filter((e) => !seenHeard.has(e.heard))
+        .map((e) => ({ ...e, prio: 2 }));
+      const entries = [...manualEntries, ...learned, ...auto]
+        .sort((a, b) => (a.prio - b.prio) || (b.heardTk.length - a.heardTk.length));
       for (let i = 0; i < tk.length; i++) {
         let applied = false, gateFailedSpan = null;
         for (const e of entries) {
@@ -639,7 +903,10 @@
           const whole = i === 0 && n === tk.length;
           const window = tk.filter((_, k) => k < i || k >= i + n);
           const gateWords = e.ctx || BOOKING_CTX;
-          const ctxOk = !gateWords.length || whole || window.some((w) => gateWords.includes(w));
+          // Biến thể tự động có neo trong cụm (token chuẩn không đổi, đặc trưng) thì
+          // cụm tự nó là ngữ cảnh; còn lại vẫn phải có dấu hiệu đặt lịch ngoài cụm.
+          const ctxOk = !gateWords.length || whole || e.opts.anchor ||
+            window.some((w) => gateWords.includes(w));
           // Cổng vị trí kề là cứng: cả câu chỉ là cụm đó cũng không qua được nếu thiếu
           // token kề bắt buộc (vd nói lẻ "ghé"/"biên"/"phủ" không tự thành gel/bill/củ).
           const prevOk = !e.opts.prev || e.opts.prev.includes(tk[i - 1]);
@@ -647,7 +914,9 @@
           const prevNumberOk = !e.opts.prevNumber ||
             DIGIT[tk[i - 1]] !== undefined || /^\d+$/.test(tk[i - 1] || "");
           if (!ctxOk || !prevOk || !nextOk || !prevNumberOk) {
-            if (!gateFailedSpan || n > gateFailedSpan[1] - gateFailedSpan[0])
+            // Chỉ bảng tay + bài học từ khách mới khóa span khi trượt cổng; biến thể
+            // sinh tự động là phỏng đoán, không được chặn tầng fuzzy.
+            if (!e.opts.auto && (!gateFailedSpan || n > gateFailedSpan[1] - gateFailedSpan[0]))
               gateFailedSpan = [i, i + n, e.heardTk.join(" ")];
             continue;
           }
@@ -692,7 +961,10 @@
     const cands = [];
     for (const svc of seed.services) {
       let best = null;
-      for (const alias of svc.aliases) {
+      // Tên dịch vụ luôn là alias ngầm: tiệm thêm/đổi tên dịch vụ mà chưa khai alias
+      // thì khách nói đúng tên mới vẫn khớp exact (điều kiện để lớp K có đất diễn).
+      const aliasList = svcPhrases(svc).map((p) => p.raw);
+      for (const alias of aliasList) {
         const m = matchPhrase(tk, tokens(fold(alias)));
         if (!m || inBlocked(m.at, tokens(fold(alias)).length, alias)) continue;
         const cand = { ...m, alias, len: tokens(fold(alias)).length, svc };
@@ -971,5 +1243,6 @@
     return out;
   }
 
-  return { fold, parseBooking, _internals: { readNumber, parseDate, parseTime, parseMoney, levenshtein, nameSound, spellKey, southKey, toneSig, nameAlternatives, VN_NAMES } };
+  return { fold, parseBooking, buildAutoDictionary, makeLearnedFix,
+    _internals: { readNumber, parseDate, parseTime, parseMoney, levenshtein, nameSound, spellKey, southKey, toneSig, nameAlternatives, VN_NAMES, tokenVariants, englishRespell, genericRespell, isEnglishTok } };
 });
