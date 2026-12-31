@@ -35,12 +35,35 @@ function learnFromCorrection() {
   if (!heard || !target) return null;
   const entry = Parser.makeLearnedFix(heard, target, seed);
   if (!entry) return null;
+  return saveLearnedEntry(entry);
+}
+function saveLearnedEntry(entry) {
   const list = loadLearnedFixes();
-  const dup = list.find((x) => x.heard === entry.heard && x.serviceId === entry.serviceId);
+  const dup = list.find((x) => (x.type || "service") === (entry.type || "service") &&
+    x.heard === entry.heard && x.serviceId === entry.serviceId && x.staffId === entry.staffId);
   if (dup) dup.count = (dup.count || 1) + 1; else list.push(entry);
   try { localStorage.setItem(LEARNED_KEY, JSON.stringify(list.slice(-200))); } catch (e) {}
   seed.learnedFixes = list;
   return entry;
+}
+/* Học tên thợ từ khách sửa thẻ (loại L cho thợ, ca Trâm/Chăm 31/12): máy đoán sai
+   hoặc không nhận được tên trong vai trò thợ, khách tự chọn đúng thợ rồi chốt thẻ
+   -> cặp (dạng nghe sai -> thợ đúng) vào từ điển riêng của tiệm. Không học khi máy
+   đã chắc exact mà khách chỉ đổi ý chọn thợ khác, và không học từ chip đồng âm
+   trong roster (My/Mi, Trâm/Chăm cùng có mặt) để lần sau máy không đoán thay khách. */
+function learnStaffFromCorrection() {
+  if (!lastParsed || !draft.staff || draft.anyStaff) return null;
+  if (lastParsed.choices && lastParsed.choices.staff) return null;
+  const parsedId = lastParsed.staff && lastParsed.staff.id;
+  if (parsedId === draft.staff) return null;
+  if (parsedId && !(lastParsed.uncertain || []).includes("staff")) return null;
+  const heard = (lastParsed.staffHeardCandidate && lastParsed.staffHeardCandidate.heard) ||
+    (lastParsed.staff && lastParsed.staff.heardAs);
+  const target = seed.staff.find((x) => x.id === draft.staff);
+  if (!heard || !target) return null;
+  const entry = Parser.makeLearnedStaffFix(heard, target, seed);
+  if (!entry) return null;
+  return saveLearnedEntry(entry);
 }
 const MODEL_FILE = "vi.tzf", MODEL_MB = 35.1;
 const CACHE_NAME = "tinyasr-assets-v3";
@@ -463,7 +486,8 @@ $("confirmBtn").addEventListener("click", () => {
   refreshFlags(null);
   if (miss.length) { $("formMsg").textContent = "Còn thiếu: " + miss.join(", ") + ". Bạn bổ sung giúp tiệm nhé."; return; }
   $("formMsg").textContent = "";
-  learnFromCorrection(); // khách vừa chốt thẻ nháp = sự thật để học (loại L)
+  learnFromCorrection(); // khách vừa chốt thẻ nháp = sự thật để học (loại L dịch vụ)
+  learnStaffFromCorrection(); // ...và loại L cho tên thợ (ca Trâm/Chăm)
   const svcs = [...draft.services].map((id) => seed.services.find((s) => s.id === id));
   const staffName = draft.anyStaff ? "Thợ nào cũng được" : (seed.staff.find((s) => s.id === draft.staff) || {}).name || "Chưa chọn";
   const total = svcs.reduce((a, s) => a + s.price, 0);
@@ -494,4 +518,4 @@ renderServiceChips(null); renderStaffChips(); refreshFlags(null);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 /* Cho bản test tự động (headless) gọi được */
-window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel, rmsOf, noteLowVolume, LOW_RMS, learnFromCorrection, loadLearnedFixes, LEARNED_KEY };
+window.SDApp = { Engine, fillDraft, showTranscript, decodeTo16k, pcmTo16k, prepPcm, PREP, BEAM, draft, ensureModel, rmsOf, noteLowVolume, LOW_RMS, learnFromCorrection, learnStaffFromCorrection, loadLearnedFixes, LEARNED_KEY };
