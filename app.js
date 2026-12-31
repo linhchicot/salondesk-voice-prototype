@@ -268,6 +268,7 @@ function fillDraft(parsed) {
   if (parsed.bookedForOther) notes.push("Đơn này đặt hộ cho người khác.");
   if (parsed.extraPerson) notes.push(`Có thêm người đi cùng: ${parsed.extraPerson} — tiệm sẽ ghi chú để chuẩn bị.`);
   if (parsed.askAvailability) notes.push("Câu này giống đang HỎI trống lịch hơn là đặt luôn — kiểm tra giúp.");
+  if (parsed.reschedule) notes.push("Câu này giống HỦY/DỜI lịch hẹn cũ — kiểm tra giúp, đừng tạo đơn mới trùng.");
   if (parsed.unknownTerms && parsed.unknownTerms.length) notes.push(`Có dịch vụ tiệm chưa có trong thực đơn (${parsed.unknownTerms.join(", ")}) — máy giữ nguyên lời khách, không tự bịa.`);
   if (parsed.nameFromBook) notes.push("Tên lấy từ sổ khách cũ theo số điện thoại, không lấy từ giọng nói.");
   $("noteLine").textContent = notes.join(" ");
